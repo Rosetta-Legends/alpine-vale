@@ -197,7 +197,7 @@ mod tests {
         cast(&mut g, Vec2::ZERO);
         until(&mut g, 12., Vec2::ZERO);
         assert_eq!(cores(&g).len(), CORES);
-        assert_eq!(g.enemies[0].hp, 650.);
+        assert_eq!(g.enemies[0].hp, stone_hp());
         g.enemies[0].pos = g.pos + vec2(0., 8.);
         tick(&mut g, 1);
         let shot = g.fx.iter().find(|f| f.kind == 14).unwrap();
@@ -205,7 +205,7 @@ mod tests {
         assert!((shot.circled - 12.).abs() < 0.04, "{}", shot.circled);
         assert_eq!(cores(&g).len(), CORES - 1);
         // All seven go, one after another, and every one of them lands.
-        let (mut hits, mut last) = (vec![], 650.);
+        let (mut hits, mut last) = (vec![], stone_hp());
         for _ in 0..130 {
             tick(&mut g, 1);
             g.hp = g.max;
@@ -218,7 +218,7 @@ mod tests {
                 last = hp;
             }
         }
-        assert_eq!(hits, [45., 45., 45., 45., 45., 45., 68.]);
+        assert_eq!(hits, [22.5, 22.5, 22.5, 22.5, 22.5, 22.5, 34.]);
         assert!(g.fx.iter().all(|f| !matches!(f.kind, 2 | 14)));
     }
 
@@ -230,7 +230,7 @@ mod tests {
         until(&mut g, 15.05, Vec2::ZERO);
         g.enemies[0].pos = g.pos + vec2(0., 8.);
         tick(&mut g, 30);
-        assert_eq!(g.enemies[0].hp, 650.);
+        assert_eq!(g.enemies[0].hp, stone_hp());
         assert!(g.fx.iter().all(|f| !matches!(f.kind, 2 | 14)));
     }
 
@@ -279,7 +279,7 @@ mod tests {
         assert_eq!(flying.len(), 1);
         assert_eq!((flying[0].id, flying[0].circled), (old.id, old.circled));
         // It lands once, and then the seven new ones land once each.
-        let (mut hits, mut last, mut launched) = (vec![], 650., 0);
+        let (mut hits, mut last, mut launched) = (vec![], stone_hp(), 0);
         for _ in 0..200 {
             tick(&mut g, 1);
             g.hp = g.max;
@@ -291,7 +291,7 @@ mod tests {
             }
         }
         assert_eq!(launched, CORES);
-        assert_eq!(hits, [45., 45., 45., 45., 45., 45., 45., 68.]);
+        assert_eq!(hits, [22.5, 22.5, 22.5, 22.5, 22.5, 22.5, 22.5, 34.]);
         assert!(g.fx.iter().all(|f| !matches!(f.kind, 2 | 14)));
     }
 
@@ -304,10 +304,10 @@ mod tests {
         assert!(g.fx.iter().all(|f| f.kind == 2));
         g.enemies[0].pos = vec2(0., 8.);
         tick(&mut g, 1);
-        assert_eq!(g.enemies[0].hp, 650.);
+        assert_eq!(g.enemies[0].hp, stone_hp());
         assert!(g.fx.iter().any(|f| f.kind == 14 && f.age == 0.));
         let mut hits = vec![];
-        let mut last = 650.;
+        let mut last = stone_hp();
         for _ in 0..130 {
             tick(&mut g, 1);
             let hp = g.enemies[0].hp;
@@ -322,7 +322,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(hits, [45., 45., 45., 45., 45., 45., 68.]);
+        assert_eq!(hits, [22.5, 22.5, 22.5, 22.5, 22.5, 22.5, 34.]);
         assert_eq!((g.enemies[0].frozen, g.enemies[0].shocked), (0., 0.));
     }
 
@@ -333,6 +333,7 @@ mod tests {
         for (e, x) in g.enemies.iter_mut().zip([-2., 0., 2., 28.]) {
             e.pos = vec2(x, 8.);
             e.home = e.pos;
+            e.hp = 40.;
         }
         g.enemies[2].hp = 0.;
         g.step(DT, Vec2::ZERO, false, Some(2), None, false);

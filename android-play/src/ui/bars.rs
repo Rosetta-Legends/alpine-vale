@@ -6,6 +6,13 @@ pub fn bar_shown(hp: f32, max: f32) -> bool {
     hp > 0. && hp < max
 }
 
+/// How far down the screen a guardian's bar is drawn, from its feet and its
+/// height in pixels: over its head, but never above the picture while it stands
+/// in it.
+pub fn guardian_bar(feet: f32, tall: f32, ppm: f32) -> f32 {
+    (feet - tall * 0.89).max((ppm * 0.42).min(feet))
+}
+
 #[cfg(test)]
 mod tests {
     use super::bar_shown;

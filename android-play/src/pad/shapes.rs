@@ -63,6 +63,9 @@ fn a_wide_screen_keeps_the_layout_it_had_before_upright_play() {
         let now = flat(&ui);
         assert_eq!(now.len(), old.len());
         for (i, (a, b)) in now.iter().zip(old).enumerate() {
+            // Value 46 is how far down her feet are: lowered for the owner on
+            // 2026-12-25, to show more of the ground ahead.
+            let b = if i == 46 { ui.height * 0.7 } else { b };
             assert_eq!(a.to_bits(), b.to_bits(), "{w}x{h} value {i}: {a} was {b}");
         }
         // The touch areas that used to be written inline, against their old formulas.
@@ -241,7 +244,8 @@ fn upright_keeps_the_controls_under_the_thumbs_and_the_corners_at_the_top() {
         for zoom in [Pad::FAR, Pad::ZOOM, Pad::NEAR] {
             let ((feet, metres), (old, was)) = (ui.field(zoom), wide.field(zoom));
             assert!((metres * ui.scale - was * wide.scale).abs() < 1e-3);
-            assert!(feet.y / metres > old.y / was, "{w}x{h} zoom {zoom}");
+            // At least the ground ahead a wide screen had before it was lowered too.
+            assert!(feet.y / metres > wide.height * 0.575 / was, "{w}x{h} zoom {zoom}");
             assert!((ui.height - feet.y) / metres > (wide.height - old.y) / was);
             // Her head stays under the top block with room for the boss
             // arrow, and her feet above the stick ring and the wheel hub.
@@ -255,6 +259,6 @@ fn upright_keeps_the_controls_under_the_thumbs_and_the_corners_at_the_top() {
         assert_eq!((Pad::FAR, Pad::ZOOM, Pad::NEAR), (1., 1.7, 2.6));
         assert_eq!(Pad::new().zoom, Pad::ZOOM);
         assert_eq!(wide.field(Pad::FAR).1, wide.height / 13.5);
-        assert_eq!(ui.field(Pad::FAR), (vec2(ui.width * 0.5, ui.height * 0.47), ui.width / 13.5));
+        assert_eq!(ui.field(Pad::FAR), (vec2(ui.width * 0.5, (ui.height * 0.6).min(ui.height - 370.).max(ui.height * 0.47)), ui.width / 13.5));
     }
 }

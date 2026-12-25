@@ -3,6 +3,7 @@ use crate::{
     chart::Chart,
     pad::{Layout, Pad, LABEL},
 };
+use crate::unpack::{Job, Picture, Queue};
 use macroquad::prelude::*;
 mod bars;
 mod cleared;
@@ -11,7 +12,10 @@ mod field;
 mod spell;
 mod upright;
 mod victory;
-pub use bars::bar_shown;
+pub use bars::{bar_shown, guardian_bar};
+#[cfg(feature = "film")]
+pub use field::items;
+pub use field::hidden_ground;
 pub const BRASS: Color = Color::new(0.92, 0.74, 0.41, 1.);
 const IVORY: Color = Color::new(1., 0.94, 0.81, 1.);
 const DARK: Color = Color::new(0.056, 0.068, 0.084, 0.95);
@@ -47,6 +51,8 @@ pub struct Ui {
     victory: Texture2D,
     pub font: Option<Font>,
     title: Option<Font>,
+    // Where the pickup notice stands while it shows (field/covered.rs).
+    notice_low: std::cell::Cell<Option<bool>>,
 }
 pub fn font(path: &str) -> Option<Font> {
     std::fs::read(path)
@@ -90,31 +96,32 @@ fn pill(at: Vec2, w: f32, h: f32, c: Color) {
         draw_circle(at.x + d * (w / 2. - r), at.y, r, c);
     }
 }
+const ICONS: [&[u8]; 11] = [
+    include_bytes!("../assets/hud/ward.png"),
+    include_bytes!("../assets/hud/crawl.png"),
+    include_bytes!("../assets/hud/ember.png"),
+    include_bytes!("../assets/hud/frost.png"),
+    include_bytes!("../assets/hud/crown.png"),
+    include_bytes!("../assets/hud/strike.png"),
+    include_bytes!("../assets/hud/dodge.png"),
+    include_bytes!("../assets/hud/gem.png"),
+    include_bytes!("../assets/hud/chest.png"),
+    include_bytes!("../assets/hud/portal.png"),
+    include_bytes!("../assets/hud/speed.png"),
+];
 impl Ui {
-    pub fn load() -> Self {
-        let icons: [&[u8]; 11] = [
-            include_bytes!("../assets/hud/ward.png"),
-            include_bytes!("../assets/hud/crawl.png"),
-            include_bytes!("../assets/hud/ember.png"),
-            include_bytes!("../assets/hud/frost.png"),
-            include_bytes!("../assets/hud/crown.png"),
-            include_bytes!("../assets/hud/strike.png"),
-            include_bytes!("../assets/hud/dodge.png"),
-            include_bytes!("../assets/hud/gem.png"),
-            include_bytes!("../assets/hud/chest.png"),
-            include_bytes!("../assets/hud/portal.png"),
-            include_bytes!("../assets/hud/speed.png"),
-        ];
+    pub fn pictures() -> Vec<Job> {
+        let icon = |(i, bytes): (usize, &'static [u8])| Box::new(move || spell::picture(bytes, i)) as Job;
+        let mut jobs: Vec<Job> = ICONS.into_iter().enumerate().map(icon).collect();
+        jobs.push(Box::new(|| Picture::png(include_bytes!("../assets/hud/victory.png"))));
+        jobs
+    }
+
+    pub fn load(queue: &mut Queue) -> Self {
         Self {
-            icons: icons
-                .into_iter()
-                .enumerate()
-                .map(|(i, bytes)| spell::load(bytes, i))
-                .collect(),
-            victory: Texture2D::from_file_with_format(
-                include_bytes!("../assets/hud/victory.png"),
-                Some(ImageFormat::Png),
-            ),
+            notice_low: Default::default(),
+            icons: ICONS.iter().map(|_| queue.texture()).collect(),
+            victory: queue.texture(),
             font: font("/system/fonts/Roboto-Regular.ttf"),
             title: font("/system/fonts/NotoSerif-Regular.ttf"),
         }

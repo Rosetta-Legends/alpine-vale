@@ -1,6 +1,7 @@
 //! Portraits on the spell dial. The original library files include a square
 //! frame. Discard it before fitting the painting to the round socket.
 use super::*;
+use crate::unpack::Picture;
 
 const SIDE: usize = 224;
 const R: f32 = 96.;
@@ -97,8 +98,8 @@ fn socket(bytes: &[u8], slot: usize) -> Vec<u8> {
     out
 }
 
-pub(super) fn load(bytes: &[u8], slot: usize) -> Texture2D {
-    Texture2D::from_rgba8(SIDE as u16, SIDE as u16, &socket(bytes, slot))
+pub(super) fn picture(bytes: &[u8], slot: usize) -> Picture {
+    Picture { width: SIDE, height: SIDE, bytes: socket(bytes, slot) }
 }
 
 pub(super) fn icon(tex: &Texture2D, slot: usize, p: Vec2, r: f32, pressed: bool) {

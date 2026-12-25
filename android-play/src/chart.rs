@@ -317,7 +317,31 @@ impl Chart {
                 diamond(tag - Vec2::Y * unit, unit * 0.95, WHITE);
             }
         }
-        for loot in g.loot.iter().filter(|l| l.kind == 1 || l.is_find()) {
+        let drop = g.next_drop();
+        if let Some(item) = drop {
+            let q = show(item.pos);
+            let on_map = inside(q);
+            let offset = if on_map {
+                badge(q - center, extent, &used[..count], unit)
+            } else {
+                let impact = rim(hero - center, q - center, extent);
+                bearing(impact.normalize_or_zero(), extent, &used[..count], unit)
+            };
+            let tag = center + offset;
+            if on_map {
+                diamond(tag, unit * 7., INK);
+                diamond(tag, unit * 5.5, GUIDE);
+                diamond(tag, unit * 2.5, WHITE);
+            } else {
+                pointer(tag, (q - hero).normalize_or_zero(), 6.6 * unit, GUIDE);
+            }
+            if count < used.len() {
+                used[count] = offset;
+                count += 1;
+            }
+        }
+        for loot in g.loot.iter().filter(|l| (l.kind == 1 || l.is_find())
+            && drop.is_none_or(|d| d.uid != l.uid)) {
             let q = show(loot.pos);
             if inside(q)
                 && self.fog.seen(loot.pos)

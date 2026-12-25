@@ -1,29 +1,41 @@
 //! Embedded views of the fitted mage and the valley's actual creature rigs.
 //! The desktop mobile_actor_pages and mobile_moving_mage tests bake the base
 //! sheets and moving casts. phone-actors/idle.rs adds intermediate idle poses.
+use crate::battle::bosses::{stomp_frame, STOMP_FRAMES};
 use crate::battle::gesture::facing;
+use crate::unpack::{Job, Picture, Queue};
 use macroquad::prelude::*;
 
 pub struct Actors {
-    base: [Actor; 5],
+    base: [Actor; BODIES],
     moving: Actor,
     idle: Actor,
 }
 const MOVING: &[u8] = include_bytes!("../assets/actors/Mage Moving.bin");
 const IDLE: &[u8] = include_bytes!("../assets/actors/Mage Idle.bin");
 
-const DATA: [&[u8]; 5] = [
+const BODIES: usize = crate::battle::TALL.len();
+// In the order of `roster::BODIES`.
+const DATA: [&[u8]; BODIES] = [
     include_bytes!("../assets/actors/Female Mage.bin"),
     include_bytes!("../assets/actors/Grunt.bin"),
     include_bytes!("../assets/actors/Slinger.bin"),
     include_bytes!("../assets/actors/Brute.bin"),
     include_bytes!("../assets/actors/Stonewarden.bin"),
+    include_bytes!("../assets/actors/Shaman.bin"),
+    include_bytes!("../assets/actors/Hexer.bin"),
+    include_bytes!("../assets/actors/StaffGuard.bin"),
+    include_bytes!("../assets/actors/Spearguard.bin"),
+    include_bytes!("../assets/actors/Skirmisher.bin"),
+    include_bytes!("../assets/actors/Berserker.bin"),
+    include_bytes!("../assets/actors/Sapper.bin"),
+    include_bytes!("../assets/actors/Wolf Rider.bin"),
 ];
 
 struct Actor {
     height: f32,
     // Idle, walk, sprint, attack, roll and fall. A guardian's wide sheet has a
-    // clip for each of its blows: 2 stomp, 3 slam, 4 throw, 6 sweep.
+    // clip for its blows: 2 the stomp, 4 the throw.
     clips: [(usize, usize); 8],
     frames: Vec<Frame>,
     pages: Vec<Texture2D>,
@@ -36,15 +48,7 @@ struct Frame {
 }
 
 impl Actor {
-    fn load(data: &[u8]) -> Self {
-        Self::read(data, |png| {
-            let page = Texture2D::from_file_with_format(png, Some(ImageFormat::Png));
-            page.set_filter(FilterMode::Linear);
-            Some(page)
-        })
-    }
-
-    fn read(data: &[u8], mut upload: impl FnMut(&[u8]) -> Option<Texture2D>) -> Self {
+    fn read(data: &'static [u8], mut upload: impl FnMut(&'static [u8]) -> Option<Texture2D>) -> Self {
         // Header: nominal unprojected height and six animation lengths. Each
         // frame has eight views, starting at +Z (toward the player). The top
         // bit of the height marks a wide sheet, which has eight lengths.
@@ -99,9 +103,10 @@ fn pose(
     let action = action.min(7);
     let clip = match (kind, action) {
         (0, _) => action,
-        (_, 2 | 4 | 6 | 7) if clips[action].1 == 0 => {
-            if kind >= 3 {
-                3
+        (_, 2 | 3 | 4 | 6 | 7) if clips[action].1 == 0 => {
+            if matches!(kind, 3 | 4) {
+                // The sheets of 0.9 have a slam, those since then a stomp.
+                if clips[3].1 > 0 { 3 } else { 2 }
             } else {
                 1
             }
@@ -109,6 +114,9 @@ fn pose(
         _ => action,
     };
     let len = clips[clip].1;
+    if matches!(kind, 3 | 4) && clip == 2 && len == STOMP_FRAMES.len() {
+        return (clip, stomp_frame(phase));
+    }
     let travel = clip < 2 || (clip == 2 && kind == 0);
     let index = if travel {
         ((phase.rem_euclid(1.) * len as f32) as usize).min(len - 1)
@@ -126,23 +134,6 @@ fn pose(
     (clip, index)
 }
 
-// How a guardian's whole body moves through a stomp: its size against the
-// ground (it rears to 1.24 and its torso drops to 0.84 on the blow) and how
-// far it has lunged along its facing, in metres. The blow is at phase 0.5.
-fn stomp_body(phase: f32) -> (f32, f32) {
-    let smooth = |x: f32| x * x * (3. - 2. * x);
-    if phase < 0.5 {
-        let w = phase / 0.5;
-        // It rears up and back for most of the warning, then drops hard.
-        let up = smooth((w / 0.8).min(1.));
-        let drop = smooth(((w - 0.86) / 0.14).clamp(0., 1.));
-        (1. + 0.24 * up - 0.40 * drop, -0.4 * up + 1.0 * drop)
-    } else {
-        let back = smooth(((phase - 0.5) / 0.5).clamp(0., 1.));
-        (0.84 + 0.16 * back, 0.6 * (1. - back))
-    }
-}
-
 // Sample alternate frames of the 200-frame desktop loop. Every tenth pose
 // already exists in the original mage sheet, so the extra atlas holds 90.
 fn idle_pose(phase: f32) -> (bool, usize) {
@@ -155,12 +146,34 @@ fn idle_pose(phase: f32) -> (bool, usize) {
 }
 
 impl Actors {
-    pub fn load() -> Self {
-        Self {
-            base: DATA.map(Actor::load),
-            moving: Actor::load(MOVING),
-            idle: Actor::load(IDLE),
+    // Every sheet in the order it is unpacked. The palette pages of the lesser
+    // enemies were lit when they were baked, so they are not sharpened.
+    fn sheets() -> impl Iterator<Item = (&'static [u8], bool)> {
+        let base = DATA.into_iter().enumerate().map(|(body, data)| (data, matches!(body, 0 | 3 | 4)));
+        base.chain([(MOVING, true), (IDLE, true)])
+    }
+
+    pub fn pictures() -> Vec<Job> {
+        let mut jobs: Vec<Job> = Vec::new();
+        for (data, crisp) in Self::sheets() {
+            Actor::read(data, |png| {
+                jobs.push(Box::new(move || {
+                    let mut page = Picture::png(png);
+                    if crisp {
+                        crate::clarity::sharpen(&mut page.bytes, page.width);
+                    }
+                    page
+                }));
+                None
+            });
         }
+        jobs
+    }
+
+    pub fn load(queue: &mut Queue) -> Self {
+        let mut sheets = Self::sheets();
+        let mut next = || Actor::read(sheets.next().unwrap().0, |_| Some(queue.texture()));
+        Self { base: std::array::from_fn(|_| next()), moving: next(), idle: next() }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -186,16 +199,8 @@ impl Actors {
             sheet.draw(pose * 8 + facing(dir), feet, height, tint);
             return;
         }
-        // A stomp is read from above: the body rears up toward the camera,
-        // then drops with the foot, lunges and dips as it lands.
-        let (feet, height) = if kind >= 3 && action == 2 {
-            let (grow, lunge) = stomp_body(phase);
-            let ppm = height / crate::battle::TALL[kind.min(4)];
-            (feet + crate::project(dir) * (lunge * ppm), height * grow)
-        } else {
-            (feet, height)
-        };
-        let exact = crate::battle::bosses::FOUR_BLOWS;
+        // A caster lets go on the very tick its clip reaches the middle.
+        let exact = crate::battle::bosses::FOUR_BLOWS || kind >= 5;
         let (clip, index) = pose(kind, action, &actor.clips, phase, exact);
         actor.draw(actor.clips[clip].0 + index * 8 + facing(dir), feet, height, tint);
     }
@@ -224,17 +229,50 @@ impl Actor {
 mod tests {
     use super::*;
     #[test]
-    fn a_stomp_rears_back_then_drops_its_torso_on_the_blow() {
-        let (rest, _) = stomp_body(0.);
-        let (reared, back) = stomp_body(0.4);
-        let (landed, lunge) = stomp_body(0.5);
-        let (done, home) = stomp_body(1.);
-        assert!((rest - 1.).abs() < 1e-4);
-        assert!(reared > 1.2 && back < -0.3, "{reared} {back}");
-        assert!(landed < 0.86 && lunge > 0.5, "{landed} {lunge}");
-        assert!((done - 1.).abs() < 1e-4 && home.abs() < 1e-4);
-        // It keeps rearing until just before the blow, then falls fast.
-        assert!(stomp_body(0.42).0 > 1.15);
+    fn no_picture_of_a_walk_or_a_stomp_reaches_past_what_the_battle_reckons_with() {
+        for body in [3, 4] {
+            let a = Actor::read(DATA[body], |_| None);
+            for (start, len) in [a.clips[1], a.clips[2]] {
+                for i in 0..len * 8 {
+                    let f = &a.frames[start + i];
+                    let (o, s) = (f.offset / a.height, vec2(f.source.w, f.source.h) / a.height);
+                    let reach = [-o.x, o.x + s.x, -o.y, o.y + s.y];
+                    let most = crate::battle::bosses::DRAWN[body - 3][i % 8];
+                    assert!(reach.iter().zip(most).all(|(&r, m)| r <= m + 0.001), "body {body} picture {i}: {reach:?}");
+                }
+            }
+        }
+    }
+    #[test]
+    #[ignore = "a report: how far each guardian picture reaches from its feet"]
+    fn report_reach() {
+        for body in [3, 4] {
+            let a = Actor::read(DATA[body], |_| None);
+            for (clip, &(start, len)) in a.clips.iter().enumerate().filter(|c| c.1.1 > 0) {
+                for face in 0..8 {
+                    let mut r = [0f32; 4];
+                    for i in 0..len {
+                        let f = &a.frames[start + i * 8 + face];
+                        let (o, s) = (f.offset / a.height, vec2(f.source.w, f.source.h) / a.height);
+                        r = [r[0].max(-o.x), r[1].max(o.x + s.x), r[2].max(-o.y), r[3].max(o.y + s.y)];
+                    }
+                    eprintln!("LIFE body {body} clip {clip} face {face} left {:.3} right {:.3} top {:.3} below {:.3}", r[0], r[1], r[2], r[3]);
+                }
+            }
+        }
+    }
+    #[test]
+    fn the_stomps_foot_lands_on_the_frame_of_the_blow_and_not_before() {
+        let blow = STOMP_FRAMES.iter().position(|&t| t == 0.).unwrap();
+        assert_eq!(stomp_frame(0.5), blow);
+        assert_eq!(stomp_frame(0.499), blow - 1);
+        assert_eq!((stomp_frame(0.), stomp_frame(1.)), (0, STOMP_FRAMES.len() - 1));
+        let mut last = 0;
+        for i in 0..=1000 {
+            let now = stomp_frame(i as f32 / 1000.);
+            assert!(now >= last && now <= last + 1);
+            last = now;
+        }
     }
     #[test]
     fn idle_has_a_distinct_pose_every_two_ticks_in_all_eight_views() {
@@ -246,7 +284,7 @@ mod tests {
                 pages.push(image);
                 None
             });
-            assert_eq!(actor.height, 144.);
+            assert_eq!(actor.height, 208.);
             (actor, pages)
         });
         assert_eq!(sheets[0].0.clips[0], (0, 10));
@@ -289,7 +327,7 @@ mod tests {
             pages.push(Image::from_file_with_format(png, Some(ImageFormat::Png)).unwrap());
             None
         });
-        assert_eq!(actor.height, 144.);
+        assert_eq!(actor.height, 208.);
         let mut g = Game::new(7);
         let mut count = 0;
         for action in [1, 2] {
@@ -339,7 +377,9 @@ mod tests {
             for (action, (start, len)) in actor.clips.into_iter().enumerate() {
                 // Enemies have no sprint or roll, and only a guardian's wide
                 // sheet has the clips of its other blows.
-                if len == 0 && (action >= 6 || (kind != 0 && matches!(action, 2 | 4))) {
+                let guardian = matches!(kind, 3 | 4);
+                // A guardian has no arm slam since its foot does that blow.
+                if len == 0 && (action >= 6 || (kind != 0 && !guardian && matches!(action, 2 | 4)) || (guardian && action == 3)) {
                     continue;
                 }
                 assert!(len >= 2);

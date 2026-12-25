@@ -3,7 +3,35 @@
 use super::*;
 
 /// The lesser enemies a film camp may hold, by name. Guardians are not here.
-pub const CAMP_ROLES: [&str; 4] = ["grunt", "slinger", "runner", "heavy"];
+pub const CAMP_ROLES: [&str; FOES.len()] = roster::ROLES;
+
+/// The rules a film is checked against, as one line of its log.
+pub fn rules() -> String {
+    let hold = |boss: bool| {
+        FOES.iter()
+            .filter(|f| (f.kind >= 3) == boss)
+            .map(|f| f.hold)
+            .fold(f32::INFINITY, f32::min)
+    };
+    format!(
+        "rules: touch {} reveal {} small_min {} guardian_min {}",
+        pickup::TOUCH,
+        pickup::REVEAL,
+        hold(false),
+        hold(true)
+    )
+}
+
+impl Loot {
+    /// Who left it: `monster`, `guardian` or `find`.
+    pub fn origin(&self) -> &'static str {
+        match self.source {
+            Source::Monster => "monster",
+            Source::Guardian => "guardian",
+            Source::Exploration => "find",
+        }
+    }
+}
 
 impl Game {
     /// One more small camp around `at`, laid out like the game's own camps.
@@ -16,7 +44,7 @@ impl Game {
     pub fn film_camp(&mut self, at: Vec2, roles: &[&str]) -> Option<usize> {
         let known: Vec<usize> = roles
             .iter()
-            .filter_map(|name| CAMP_ROLES.iter().position(|role| role == name))
+            .filter_map(|name| roster::named(name))
             .take(5)
             .collect();
         if known.is_empty() {
@@ -35,22 +63,15 @@ impl Game {
     /// as if she had felled them all. No spell is cast, so no hit is booked.
     /// Returns how many fell.
     pub fn film_fell_guardians(&mut self) -> usize {
-        let (mut fell, mut shattered) = (Vec::new(), Vec::new());
+        let mut fell = Vec::new();
         for e in self.enemies.iter_mut().filter(|e| e.hp > 0. && e.kind >= 3) {
             (e.hp, e.act, e.phase, e.awake, e.windup) = (0., 5, 0., false, 0.);
-            if e.frozen > 0. {
-                shattered.push((e.pos, e.footprint() * 2.8));
-            }
             fell.push((e.kind, e.pos));
-        }
-        // A frozen one shatters, as under a killing hit.
-        for (pos, radius) in shattered {
-            self.fx.push(Fx::new(6, pos, pos, 0.74, radius));
         }
         // Their warnings still on the ground go out by themselves: a blow
         // whose owner is down never lands.
         for &(kind, pos) in &fell {
-            self.drop_loot(kind, pos);
+            self.drop_loot(kind, pos, false);
         }
         fell.len()
     }
@@ -98,7 +119,7 @@ mod tests {
         assert_eq!(g.enemies.len(), before);
         let asked = ["grunt", "runner", "brute", "slinger", "heavy", "grunt", "grunt"];
         let camp = g.film_camp(at, &asked).unwrap();
-        assert_eq!(camp, FINAL + 1);
+        assert_eq!(camp, FINAL + 1 + hordes::COUNT);
         let new = &g.enemies[before..];
         assert_eq!(new.iter().map(|e| e.role).collect::<Vec<_>>(), [0, 2, 1, 3, 0]);
         for (i, e) in new.iter().enumerate() {
@@ -130,7 +151,7 @@ mod tests {
         assert_eq!((g.bosses, g.cleared()), (guardians, false));
         // A film may add four camps in all.
         for n in 2..=4 {
-            assert_eq!(g.film_camp(at + Vec2::X * 9. * n as f32, &["grunt"]), Some(FINAL + n));
+            assert_eq!(g.film_camp(at + Vec2::X * 9. * n as f32, &["grunt"]), Some(FINAL + hordes::COUNT + n));
         }
         assert_eq!(g.film_camp(at, &["grunt"]), None);
     }

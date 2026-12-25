@@ -280,13 +280,16 @@ fn a_tap_locks_its_target_and_a_resting_finger_or_a_spell_never_zooms() {
         hand.frame();
         hand.put(1, hand.ui.stick);
         hand.frame();
-        let from = hand.g.pos;
+        // She walks a circle, so it is the way walked that counts.
+        let mut walked = 0.;
         for i in 0..60 {
+            let last = hand.g.pos;
             hand.slide(1, hand.ui.stick + Vec2::from_angle(i as f32 * 0.1) * 45.);
             hand.frame();
+            walked += hand.g.pos.distance(last);
             assert!(hand.pad.zoom == zoom && !hand.pad.pinching(), "{w}x{h} frame {i}");
         }
-        assert!(hand.g.pos.distance(from) > 0.5, "{w}x{h}");
+        assert!(walked > 1.5, "{w}x{h}");
         hand.lift(4);
         hand.frame();
         // A finger that starts on a spell never joins a pinch: not the Frost

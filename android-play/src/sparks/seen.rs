@@ -68,7 +68,7 @@ impl Batch {
 impl Sparks {
     /// Keep a record of every drawn particle so a film can audit contacts.
     pub fn audit(&self) {
-        self.0.borrow_mut().seen.get_or_insert_with(Vec::new);
+        self.batch.borrow_mut().seen.get_or_insert_with(Vec::new);
     }
 
     /// After `draw`, with `audit` on: metres from the enemy's body (feet to
@@ -77,7 +77,7 @@ impl Sparks {
     pub fn contact(&self, g: &Game, enemy: Vec2, height: f32) -> f32 {
         let feet = crate::project(enemy - g.pos);
         let body = [feet, feet + UP * height];
-        self.0.borrow().nearest(&body, 0., |tag| tag != 0).0
+        self.batch.borrow().nearest(&body, 0., |tag| tag != 0).0
     }
 
     /// After `draw`, with `audit` on: how the hit `s` was shown this frame.
@@ -85,7 +85,7 @@ impl Sparks {
     /// the spell that dealt it, then to the nearest of the impact drawn for
     /// it. Zero is on the body. Infinity means it was not drawn at all.
     pub fn landed(&self, g: &Game, s: &Strike) -> (f32, f32) {
-        let (spell, mark, _) = self.0.borrow().judge(g, s);
+        let (spell, mark, _) = self.batch.borrow().judge(g, s);
         (spell, mark)
     }
 }
@@ -101,7 +101,8 @@ mod tests {
         (Vec2::new(1080., 1920.), Vec2::new(540., 1104.), 142.2),
         (Vec2::new(1440., 680.), Vec2::new(720., 391.), 50.37),
     ];
-    const NAMES: [(usize, &str); 7] = [
+    const NAMES: [(usize, &str); 8] = [
+        (19, "Ice shard"),
         (1, "Stormcrawl spark"),
         (14, "Ember Volley fireball"),
         (3, "Frost Bolt"),
@@ -182,7 +183,7 @@ mod tests {
     fn every_hit_is_drawn_on_its_enemy_on_the_tick_it_lands() {
         // Per spell: hits, kills, worst gap to the spell, worst gap to the
         // impact, fewest clear impact particles on the body.
-        let mut table = [(0u32, 0u32, 0f32, 0f32, u32::MAX); 7];
+        let mut table = [(0u32, 0u32, 0f32, 0f32, u32::MAX); 8];
         let mut faults: Vec<String> = Vec::new();
         let (mut hidden, mut most) = (0u32, 0usize);
         let mut batch = Batch::new(None);
@@ -256,7 +257,10 @@ mod tests {
                                     fault(what, s, row);
                                 }
                                 let dead = g.enemies.iter().find(|e| e.id == s.id);
-                                if s.killed && !dead.is_some_and(|e| e.act == 5 && e.phase < 0.05) {
+                                // A body broken by cold is gone at once: its pieces are the impact.
+                                let broke = g.fx.iter().any(|f| f.id == s.mark && f.kind == 6 && f.age == 0.);
+                                let began = |e: &crate::battle::Enemy| e.act == 5 && if broke { e.phase >= 1. } else { e.phase < 0.05 };
+                                if s.killed && !dead.is_some_and(began) {
                                     fault("the death did not start on this tick".into(), s, row);
                                 }
                                 again.push((*s, row));
@@ -318,6 +322,7 @@ mod tests {
         assert_eq!(parked, 12);
         let mut batch = Batch::new(None);
         batch.seen = Some(Vec::new());
+        let mut floor = danger::Floor::bare();
         let (mut marked, mut cast) = (0, Some(4));
         let aim = g.pos + vec2(0., 4.);
         for _ in 0..90 {
@@ -328,9 +333,11 @@ mod tests {
             // The boss row and the five ward blows arrive on this same tick.
             let own = g.fx.len();
             g.fx.extend(extras.iter().copied());
+            // The struck ground has a layer of its own that spells never touch.
+            floor.compose(&g, centre, ppm, bounds);
+            assert!(floor.used > 1500 && floor.used < danger::MOST, "{} grains", floor.used);
             let ends = batch.compose(&g, centre, ppm, bounds);
             g.fx.truncate(own);
-            assert!(ends[0] > 1500 && ends[0] <= WARNINGS);
             assert!(ends[1] - ends[0] > 2000, "the ward lost its blows");
             assert!(batch.used <= GROUP * GROUPS);
             for s in &g.struck {

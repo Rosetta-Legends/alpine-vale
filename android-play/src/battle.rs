@@ -14,10 +14,40 @@ mod embers;
 #[cfg(feature = "film")]
 #[path = "battle/filming.rs"]
 mod filming;
+#[cfg(feature = "film")]
+pub use filming::rules;
 #[path = "../../exploration.rs"]
 mod exploration;
+#[path = "battle/footwork.rs"]
+mod footwork;
+#[path = "battle/frost.rs"]
+mod frost;
+#[cfg(test)]
+#[path = "battle/pack_tests.rs"]
+mod pack_tests;
+#[path = "battle/gait.rs"]
+mod gait;
 #[path = "battle/gesture.rs"]
 pub mod gesture;
+#[path = "battle/foe_magic.rs"]
+pub mod foe_magic;
+#[path = "battle/roster.rs"]
+pub mod roster;
+use roster::FOES;
+#[path = "battle/hordes.rs"]
+mod hordes;
+#[path = "battle/mob.rs"]
+mod mob;
+#[path = "battle/pickup.rs"]
+pub mod pickup;
+#[path = "battle/shatter.rs"]
+pub mod shatter;
+#[path = "battle/spacing.rs"]
+mod spacing;
+#[path = "battle/view.rs"]
+pub mod view;
+#[path = "battle/stormcrawl.rs"]
+pub mod stormcrawl;
 
 const CAMPS: [(f32, f32); 14] = [
     (24., 0.),
@@ -38,7 +68,7 @@ const CAMPS: [(f32, f32); 14] = [
 const FINAL: usize = CAMPS.len();
 // Every camp has a slot: the game's own, the last guardian's, and room for
 // the few a film may add (never used on a phone).
-const CAMP_SLOTS: usize = FINAL + 5;
+const CAMP_SLOTS: usize = FINAL + 5 + hordes::COUNT;
 // Where a camp's enemies stand around its middle: along the trail, across it.
 const SLOTS: [(f32, f32); 7] = [
     (-2., 0.),
@@ -52,10 +82,10 @@ const SLOTS: [(f32, f32); 7] = [
 pub const COOLDOWN: [f32; 6] = [3.2, 1.09, 6., 0.345, 2.29, 2.29];
 const RELEASE: [f32; 6] = [0., 0.38, 0.38, 0.27, 0.38, 0.38];
 pub const RANGE: [f32; 6] = [0., 5.5, 16., 13., 14., 16.];
-const PICKUP_RADIUS: f32 = 3.6;
 const DEFENCE_BUFFER: f32 = 0.16;
 const SHIELD_SECONDS: f32 = 30.;
 const DAMAGE: [f32; 6] = [0., 68., 45., 59., 96., 88.];
+const GUARDIAN_DAMAGE_TAKEN: f32 = 0.5;
 const ROLL_TIME: f32 = 0.45;
 pub const ROLL_CD: f32 = 1.2;
 const DEATH_TIME: f32 = 1.05;
@@ -117,6 +147,8 @@ pub struct Enemy {
     pub act: usize,
     pub phase: f32,
     pub kind: usize,
+    /// Which sheet it is drawn with (roster.rs).
+    pub body: usize,
     pub frozen: f32,
     pub shocked: f32,
     pub awake: bool,
@@ -129,86 +161,92 @@ pub struct Enemy {
     // Length of the wind-up now playing, and how much of it has passed.
     warn: f32,
     swing: f32,
+    // Its steps (gait.rs): where it stood when this step began, its speed and
+    // heading, how far it drifted off its feet, and how long it has stood.
+    was: Vec2,
+    way: Vec2,
+    pace: f32,
+    slid: f32,
+    still: f32,
+    back: bool,
+    // Making room for her, its steps aside still to take (which way by sign),
+    // the rest until the next, and how many it has chosen.
+    backing: bool,
+    shift: f32,
+    rest: f32,
+    choices: u32,
+    // Whether its whole body shows, how far out it would (view.rs), and which
+    // way round it goes to come into view.
+    seen: bool,
+    room: f32,
+    side: f32,
+    // Its clump in a horde (mob.rs), and when it woke.
+    clump: u16,
+    woke: f32,
+    // Where its place in the clump is, seen from her, and whether it walks there.
+    slot: Option<Vec2>,
+    going: bool,
+    // How long and where it has stood, and the step aside it then takes
+    // (mob.rs): time left for it, whereto, which way, and how many so far.
+    idle: f32,
+    stood_at: Vec2,
+    aside: f32,
+    spot: Vec2,
+    aside_way: Vec2,
+    steps: u32,
+    // The side it last went to in a small camp (footwork.rs).
+    last_shift: f32,
+    // The nearest it came to its place in the clump on this walk, and when.
+    closest: f32,
+    closer: f32,
+    // It stays where it now is until its clump moves on.
+    stay: bool,
+    // The picture is full: this many ticks until it looks for a place again.
+    full: u8,
+    // How long it has stood waiting, and how often it then changed its place.
+    stood: f32,
+    moods: u32,
+    // How long it has walked against others without getting on, how much of
+    // its way aside is left, and to which hand.
+    jam: f32,
+    mark: Vec2,
+    detour: f32,
+    veer: f32,
+    // Time left of its turn to step in and strike, and when it last struck.
+    turn: f32,
+    last_blow: f32,
+    // Walking up to its place, not waiting at it.
+    advancing: bool,
     attacks: u32,
-    last_wave: u32,
+    // The heavy step it is taking to a stomp (bosses.rs).
+    step: bosses::Step,
+    // How long it has been kept from a blow because part of it was out of sight.
+    kept: f32,
 }
 
-#[derive(Clone, Copy)]
-struct Foe {
-    kind: usize,
-    hp: f32,
-    speed: f32,
-    reach: f32,
-    damage: f32,
-    gap: f32,
-    warn: f32,
-    radius: f32,
-}
 
-const FOES: [Foe; 6] = [
-    Foe {
-        kind: 1,
-        hp: 40.,
-        speed: 2.3,
-        reach: 1.25,
-        damage: 4.,
-        gap: 1.2,
-        warn: 0.40,
-        radius: 1.0,
-    },
-    Foe {
-        kind: 2,
-        hp: 30.,
-        speed: 2.1,
-        reach: 9.,
-        damage: 7.,
-        gap: 2.8,
-        warn: 0.72,
-        radius: 1.2,
-    },
-    Foe {
-        kind: 1,
-        hp: 35.,
-        speed: 3.1,
-        reach: 1.25,
-        damage: 10.,
-        gap: 3.4,
-        warn: 0.60,
-        radius: 1.35,
-    },
-    Foe {
-        kind: 2,
-        hp: 45.,
-        speed: 1.8,
-        reach: 10.,
-        damage: 11.,
-        gap: 4.,
-        warn: 1.1,
-        radius: 1.7,
-    },
-    Foe {
-        kind: 3,
-        hp: 273.,
-        speed: 1.6,
-        reach: 9.,
-        damage: 35.,
-        gap: 0.9,
-        warn: 1.12,
-        radius: 2.15,
-    },
-    Foe {
-        kind: 4,
-        hp: 650.,
-        speed: 1.6,
-        reach: 9.,
-        damage: 35.,
-        gap: 0.9,
-        warn: 1.16,
-        radius: 2.6,
-    },
-];
+/// The Stonewarden's whole health, for the tests that fight it.
+#[cfg(test)]
+fn stone_hp() -> f32 {
+    FOES.iter().find(|f| f.kind == 4).unwrap().hp
+}
 
 impl Enemy {
+    fn is_guardian(&self) -> bool {
+        matches!(self.kind, 3 | 4)
+    }
+
+    // Auto-aim and impact must agree on when an incoming shot is lethal.
+    fn damage_taken(&self, damage: f32, brittle: bool) -> f32 {
+        if self.is_guardian() {
+            damage * GUARDIAN_DAMAGE_TAKEN
+        } else if brittle {
+            damage * 1.5
+        } else {
+            damage
+        }
+    }
+
     fn spawn(roster: &mut Vec<Enemy>, camp: usize, role: usize, pos: Vec2) {
         let id = roster.len();
         let f = FOES[role];
@@ -221,6 +259,7 @@ impl Enemy {
             camp,
             role,
             kind: f.kind,
+            body: f.body,
             dir: -Vec2::Y,
             hp: f.hp,
             max: f.hp,
@@ -233,8 +272,46 @@ impl Enemy {
             windup: 0.,
             warn: f.warn,
             swing: 0.,
+            was: pos,
+            way: Vec2::Y,
+            pace: 0.,
+            slid: 0.,
+            still: 0.,
+            back: false,
+            backing: false,
+            shift: 0.,
+            rest: phase * 2.,
+            choices: 0,
+            seen: true,
+            room: f32::INFINITY,
+            side: 0.,
+            clump: 0,
+            woke: 0.,
+            slot: None,
+            going: false,
+            idle: 0.,
+            stood_at: pos,
+            aside: 0.,
+            spot: pos,
+            aside_way: Vec2::Y,
+            steps: 0,
+            last_shift: if id % 2 == 0 { 1. } else { -1. },
+            closest: 0.,
+            closer: 0.,
+            stay: false,
+            full: 0,
+            stood: 0.,
+            moods: 0,
+            jam: 0.,
+            mark: pos,
+            detour: 0.,
+            veer: if id % 2 == 0 { 1. } else { -1. },
+            turn: 0.,
+            last_blow: 0.,
+            advancing: true,
             attacks: 0,
-            last_wave: 0,
+            step: bosses::Step::default(),
+            kept: 0.,
         });
     }
 
@@ -244,24 +321,20 @@ impl Enemy {
     }
 
     pub fn footprint(&self) -> f32 {
-        match self.kind {
-            4 => 1.1,
-            3 => 0.82,
-            _ => 0.42,
-        }
+        roster::BODIES[self.body].girth
     }
 
     /// Standing height in metres, as drawn.
     pub fn height(&self) -> f32 {
-        TALL[self.kind.min(TALL.len() - 1)]
+        TALL[self.body]
     }
 }
 
-/// Drawn height in metres of the mage, grunt, slinger, brute and stonewarden.
-pub const TALL: [f32; 5] = [gesture::HEIGHT, 1.62, 1.54, 2.65, 3.65];
+/// Drawn height in metres of the mage, then of every body of roster.rs.
+pub const TALL: [f32; roster::BODIES.len()] = roster::tall();
 
 fn encounters(seed: u64) -> Vec<Enemy> {
-    let mut roster = Vec::with_capacity(116);
+    let mut roster = Vec::with_capacity(320);
     let mut rng = Rng(seed ^ 0x4649_454c_4453);
     let plan = guardians(seed);
     for (camp, (along, across)) in CAMPS.into_iter().enumerate() {
@@ -269,6 +342,7 @@ fn encounters(seed: u64) -> Vec<Enemy> {
         let x = across + rng.jitter(1.5);
         let sign = if rng.unit() < 0.5 { -1. } else { 1. };
         let count = 5 + (rng.next() % 3) as usize;
+        let mut mix = roster::Mix::new(seed, camp);
         for (j, (dy, dx)) in SLOTS.into_iter().take(count).enumerate() {
             let role = match j {
                 0 => 0,
@@ -287,6 +361,8 @@ fn encounters(seed: u64) -> Vec<Enemy> {
                     }
                 }
             };
+            // The class decides the place in the fight, the camp's mix who fills it.
+            let role = mix.pick(role);
             let sy = y + dy + rng.jitter(0.42);
             let sx = x + sign * dx + rng.jitter(0.35);
             Enemy::spawn(&mut roster, camp, role, vec2(sx, sy));
@@ -296,6 +372,7 @@ fn encounters(seed: u64) -> Vec<Enemy> {
         }
     }
     Enemy::spawn(&mut roster, FINAL, 5, vec2(0., 189.));
+    hordes::add(seed, FINAL + 1, &mut roster);
     roster
 }
 
@@ -307,11 +384,13 @@ enum Source {
 }
 
 pub struct Loot {
+    /// Stays with the item for as long as it lies there.
+    #[cfg_attr(not(feature = "film"), allow(dead_code))]
+    pub uid: u32,
     pub pos: Vec2,
     pub kind: usize,
     pub count: u32,
     ready: f32,
-    reached: bool,
     source: Source,
 }
 
@@ -320,13 +399,13 @@ impl Loot {
         self.source == Source::Exploration
     }
 
-    /// A drop is first drawn once the body that left it is down, which is
-    /// also when it can first be picked up. A kill is never hidden under it.
+    /// A drop is first drawn once the body that left it is down, and she
+    /// can take it a moment later. A kill is never hidden under it.
     pub fn shown(&self, now: f32) -> bool {
         now >= self.ready
     }
 
-    fn map_find(f: exploration::Find) -> Self {
+    fn map_find((n, f): (usize, exploration::Find)) -> Self {
         use exploration::Reward::*;
         let (kind, count) = match f.reward {
             Minute => (3, 1),
@@ -334,11 +413,11 @@ impl Loot {
             RandomTeleport => (2, 1),
         };
         Self {
-            pos: vec2(f.right.into(), f.forward.into()),
+            uid: n as u32 + 1,
+            pos: pickup::safe_site(vec2(f.right.into(), f.forward.into())),
             kind,
             count,
             ready: 0.,
-            reached: false,
             source: Source::Exploration,
         }
     }
@@ -352,8 +431,15 @@ enum Contact {
         damage: f32,
         attack: bosses::Attack,
     },
-    Ray { wave: u32 },
+    // Ice running out over the ground from a guardian's foot (bosses.rs).
+    Surge {
+        owner: usize,
+        damage: f32,
+        attack: bosses::Attack,
+    },
     Projectile { target: Option<usize>, damage: f32 },
+    // A lesser enemy's spell, from its wind-up to its end (foe_magic.rs).
+    Foe(foe_magic::Spell),
     // An impact rides on the body it struck, standing or fallen.
     Mark { on: usize },
 }
@@ -385,12 +471,14 @@ pub struct Fx {
     pub id: u32,
     /// Seconds an ember core had circled the mage when it was let go.
     pub circled: f32,
+    /// Which body an ice break shows, and its place in a chain of them.
+    pub ice: shatter::Ice,
     contact: Contact,
     hold: f32,
 }
 
 impl Fx {
-    fn new(kind: usize, from: Vec2, to: Vec2, life: f32, radius: f32) -> Self {
+    pub(crate) fn new(kind: usize, from: Vec2, to: Vec2, life: f32, radius: f32) -> Self {
         Self {
             kind,
             from,
@@ -401,6 +489,7 @@ impl Fx {
             palm: Vec2::ZERO,
             id: SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             circled: 0.,
+            ice: shatter::Ice::default(),
             contact: Contact::Visual,
             hold: 0.,
         }
@@ -470,8 +559,15 @@ pub struct Game {
     pub result: i32,
     /// Every hit applied during the last step, in order.
     pub struck: Vec<Strike>,
+    /// Every item picked up during the last step, in order.
+    #[cfg_attr(not(any(test, feature = "film")), allow(dead_code))]
+    pub taken: Vec<pickup::Taken>,
     /// What the enemies' blows did during the last step, for films and sound.
     pub cues: Vec<bosses::Cue>,
+    /// What the player sees of the ground and what the controls hide. The
+    /// screen sets it. Drops are laid beside it.
+    pub hidden_ground: view::View,
+    clumps: Vec<mob::Clump>,
     /// Film scripting only: the next boss blow that lands on the mage is fatal.
     /// The game on a phone is built without this switch.
     #[cfg(feature = "film")]
@@ -488,8 +584,13 @@ pub struct Game {
     held: Option<usize>,
     wave: u32,
     volley: embers::Volley,
+    pub storm: stormcrawl::Storm,
     script: bosses::Script,
+    chain: shatter::Chain,
     pending: Vec<Fx>,
+    // Where this step began, and how many items were ever laid.
+    trod: Vec2,
+    laid: u32,
 }
 
 impl Game {
@@ -514,6 +615,7 @@ impl Game {
             enemies,
             loot: exploration::roll(seed)
                 .into_iter()
+                .enumerate()
                 .map(Loot::map_find)
                 .collect(),
             bag: [0; 4],
@@ -522,7 +624,10 @@ impl Game {
             fx: Vec::with_capacity(96),
             result: 0,
             struck: Vec::with_capacity(16),
+            taken: Vec::with_capacity(8),
             cues: Vec::with_capacity(16),
+            hidden_ground: view::View::default(),
+            clumps: Vec::new(),
             #[cfg(feature = "film")]
             doom: false,
             rng: Rng(seed ^ 0x005E_ED0F_A0B0),
@@ -537,8 +642,12 @@ impl Game {
             held: None,
             wave: 0,
             volley: embers::Volley::default(),
+            storm: stormcrawl::Storm::default(),
             script: bosses::Script::default(),
+            chain: shatter::Chain::default(),
             pending: Vec::with_capacity(96),
+            trod: Vec2::ZERO,
+            laid: exploration::SITES.len() as u32,
         }
     }
 
@@ -553,7 +662,9 @@ impl Game {
     ) {
         self.t += dt;
         self.struck.clear();
+        self.taken.clear();
         self.cues.clear();
+        self.trod = self.pos;
         for e in &mut self.enemies {
             e.shocked = (e.shocked - dt).max(0.);
             e.frozen = (e.frozen - dt).max(0.);
@@ -591,6 +702,7 @@ impl Game {
         self.player(dt, movement, sprint, cast.filter(|&s| s < 6), aim, roll);
         self.foes(dt);
         self.contacts(dt);
+        self.advance_storm(dt);
         if self.hp > 0. {
             self.advance_embers();
         }
@@ -661,7 +773,8 @@ impl Game {
             }
         }
         if self.roll > 0. {
-            self.pos = ground(self.pos + self.dir * (6. * dt.min(self.roll) / ROLL_TIME));
+            let step = self.dir * (6. * dt.min(self.roll) / ROLL_TIME);
+            self.pos = ground(crate::land::clear_rocks(self.pos + step));
             self.roll = (self.roll - dt).max(0.);
             self.act = 4;
             self.phase = 1. - self.roll / ROLL_TIME;
@@ -669,7 +782,8 @@ impl Game {
         }
         let moving = axis != Vec2::ZERO;
         let old = self.pos;
-        self.pos = ground(old + axis * dt * if sprint { 5.30 } else { 3.95 });
+        let next = old + axis * dt * if sprint { 5.30 } else { 3.95 };
+        self.pos = ground(if moving { crate::land::clear_rocks(next) } else { next });
         // Travel owns the feet and body direction, even if aiming behind us.
         if moving {
             self.dir = axis;
@@ -818,22 +932,7 @@ impl Game {
         }
         self.released_at[slot] = self.t;
         match slot {
-            1 => {
-                self.wave += 1;
-                let count = 22;
-                let start = self.pos + aim_dir * 0.6;
-                let heading = aim_dir.y.atan2(aim_dir.x);
-                for n in 0..count {
-                    let drift = if n == 0 { 0. } else { self.rng.jitter(0.22) };
-                    let yaw = heading + (n as f32 + drift) * TAU / count as f32;
-                    let dist = RANGE[slot];
-                    let end = start + vec2(yaw.cos(), yaw.sin()) * dist;
-                    let life = dist / 9.;
-                    let mut ray = Fx::new(slot, start, end, life, 0.42);
-                    ray.contact = Contact::Ray { wave: self.wave };
-                    self.fx.push(ray);
-                }
-            }
+            1 => self.summon_storm(aim_dir),
             2 => self.summon_embers(skill.target),
             3 => {
                 let dist = self.pos.distance(skill.point);
@@ -874,12 +973,14 @@ impl Game {
     }
 
     fn split(&mut self, origin: Vec2, primary: Option<usize>, slot: usize, radius: f32) {
+        // A bolt that shattered its target leaves the nearest to the shards.
+        let clear = if slot == 3 { self.chain.split_from(origin) } else { 0. };
         let mut nearby: Vec<_> = self
             .enemies
             .iter()
             .filter(|e| e.hp > 0. && Some(e.id) != primary)
             .map(|e| (e.pos.distance(origin), e))
-            .filter(|(d, _)| *d <= radius)
+            .filter(|(d, _)| *d <= radius && *d >= clear)
             .collect();
         nearby.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         for (d, e) in nearby.into_iter().take(10) {
@@ -893,6 +994,9 @@ impl Game {
                 target: Some(e.id),
                 damage: DAMAGE[slot] * share,
             };
+            if slot == 3 {
+                link.ice = self.chain.link();
+            }
             self.fx.push(link);
         }
     }
@@ -915,19 +1019,53 @@ impl Game {
             }
         }
         let forced = self.forced();
+        let mut casting = self.enemies.iter().filter(|e| e.winding()).count();
         let four = self.script.four_blows();
+        let (now, hero) = (self.t, self.pos);
+        let legs = self.legs();
+        self.form_clumps();
+        self.lead_clumps();
+        let tick = (self.t * 60.).round() as usize;
+        let crowd: Vec<_> = self
+            .enemies
+            .iter()
+            .filter(|e| e.awake && e.hp > 0.)
+            .map(|e| (e.id, e.pos, e.clump))
+            .collect();
+        // The spots some are stepping to are taken as well.
+        let spots: Vec<_> = self.enemies.iter().filter(|e| e.hp > 0. && e.aside > 0.).map(|e| (e.id, e.spot, e.clump)).collect();
+        for e in self.enemies.iter_mut().filter(|e| e.hp > 0. && self.alert[e.camp] && e.kind < 3) {
+            e.look(&self.hidden_ground, self.pos, &crowd);
+        }
+        self.take_turns(&crowd, dt);
+        let mut shots = self.enemies.iter().filter(|e| e.hp > 0. && e.shooter() && e.windup > 0.).count();
+        // The first horde takes its turns: one blow, then a breath, longer
+        // after a harder blow.
+        let opening = self.enemies.iter().any(|e| e.camp == FINAL + 1 && e.awake && e.hp > 0.);
+        let horde = self.alert[FINAL + 1] && self.enemies.iter().any(|e| e.camp == FINAL + 1 && e.hp > 0.);
+        let opens = |camp: usize| opening && hordes::opens(camp);
+        let mut rested = self.enemies.iter().filter(|e| opens(e.camp)).fold(-9f32, |t, e| t.max(e.last_blow + hordes::breath(FOES[e.role].damage)));
         for e in &mut self.enemies {
             if e.hp <= 0. {
                 continue;
             }
-            e.awake = self.alert[e.camp];
+            e.was = e.pos;
+            // The first guardian leaves her to the first horde, unless she hits it
+            // or comes to it. Once awake it stays so.
+            let waits = e.kind >= 3 && e.camp == 0 && horde && !e.awake && e.hp >= e.max;
+            e.awake = self.alert[e.camp] && (!waits || e.pos.distance(self.pos) < bosses::NOTICE);
             if e.frozen > 0. {
                 continue;
             }
             let f = FOES[e.role];
             e.recovery = (e.recovery - dt).max(0.);
+            e.count_standing(dt);
             if let Some((_, attack, aim)) = forced.filter(|&(id, ..)| id == e.id) {
                 bosses::begin(e, attack, aim, four, self.pos, dt, &mut self.fx, &mut self.cues);
+                continue;
+            }
+            if e.step.on() {
+                e.tread(dt);
                 continue;
             }
             if e.windup > 0. && e.awake {
@@ -945,67 +1083,66 @@ impl Game {
             let delta = if e.awake { self.pos } else { e.home } - e.pos;
             let dist = delta.length();
             let dir = delta.normalize_or_zero();
-            if e.awake && dist <= f.reach && e.recovery <= 0. {
+            let held = e.shooter() && shots >= footwork::SHOOTERS
+                || e.casts() && casting >= foe_magic::AT_ONCE
+                || e.kind < 3 && opens(e.camp) && now < rested;
+            if e.awake && e.recovery <= 0. && !held && e.may_strike(dist, &crowd, &legs) {
+                let attack = bosses::choose(e, &self.script);
+                if e.kind >= 3 && four && !e.may_begin(&self.hidden_ground, &self.script, attack, (hero, (hero - self.trod) / dt), dt) {
+                    let way = spacing::round(e.id, e.pos, e.way_into_view(&self.hidden_ground, (hero, (hero - self.trod) / dt)), &crowd);
+                    e.go(way, f.speed, dt);
+                    continue;
+                }
+                if e.act == 1 && !(four && e.steps_into(attack, dir)) {
+                    // It comes to a stand before it strikes.
+                    e.halt(dt);
+                    continue;
+                }
+                if e.casts() {
+                    if opens(e.camp) {
+                        rested = now + hordes::breath(f.damage);
+                    }
+                    (e.turn, e.last_blow, e.advancing) = (0., now, false);
+                    e.aside = 0.;
+                    foe_magic::begin(e, self.pos, dt, &mut self.fx);
+                    casting += 1;
+                    shots += usize::from(e.shooter());
+                    continue;
+                }
+                if opens(e.camp) {
+                    rested = now + hordes::breath(f.damage);
+                }
+                shots += usize::from(e.shooter());
+                (e.turn, e.last_blow, e.advancing) = (0., now, false);
+                e.aside = 0.;
                 // Guardians have four blows; bosses.rs lays their warnings.
-                let attack = bosses::choose(e, &self.script, dist);
                 bosses::begin(e, attack, None, four, self.pos, dt, &mut self.fx, &mut self.cues);
-            } else if dist > if e.awake { f.reach } else { 0.001 } {
-                let step = dir * dist.min(f.speed * dt);
-                let proposed = e.pos + step;
-                let mut next = ground(proposed);
-                // Keep moving around trunk edges when straight pursuit stalls.
-                if next.distance_squared(e.pos) < step.length_squared() * 0.60 {
-                    let normal = (next - proposed).normalize_or_zero();
-                    let tangent = vec2(-normal.y, normal.x);
-                    let sign = if tangent.dot(dir) >= 0. { 1. } else { -1. };
-                    next = ground(e.pos + tangent * step.length() * sign);
-                }
-                e.dir = dir;
-                if e.act != 1 {
-                    e.phase = 0.;
-                }
-                e.act = 1;
-                e.phase = (e.phase + next.distance(e.pos) / 1.85).fract();
-                e.pos = next;
+            } else if e.retreats(dist) {
+                e.go(-dir, f.speed * 0.8, dt);
+            } else if e.awake && e.kind < 3 && e.restless(self.pos, [&crowd, &spots], &self.hidden_ground, tick, dt) {
+                // It steps aside.
+            } else if let Some(way) = e.slot.filter(|_| e.awake && e.turn <= 0.) {
+                e.keep_with_clump(way, delta, &crowd, now, dt);
+            } else if e.awake && e.fighter() {
+                e.footwork(dist, dir, dt, &crowd, &self.hidden_ground);
+            } else if e.awake && e.shooter() && !e.seen && e.room.is_finite() {
+                // Out of sight it walks on until the player can see it.
+                let way = spacing::round(e.id, e.pos, e.way_in(dist, dir), &crowd);
+                e.go(way, f.speed * e.brisk(), dt);
+            } else if e.follows(dist, dir, self.pos) {
+                let (dir, near) = if e.awake {
+                    (spacing::round(e.id, e.pos, dir, &crowd), f.reach - 0.1)
+                } else {
+                    (dir, 0.)
+                };
+                e.go(dir, f.speed.min((dist - near).max(0.) / gait::EASE), dt);
             } else {
-                if e.act != 0 {
-                    e.phase = 0.;
-                }
-                e.act = 0;
-                e.dir = if e.awake { dir } else { -Vec2::Y };
-                e.phase = (e.phase + dt / 2.5).fract();
+                e.halt(dt);
             }
         }
 
-        // Ignore dormant camps. Resolve only the nearby crowd and keep a roll passable.
-        for i in 0..self.enemies.len() {
-            let (prior, rest) = self.enemies.split_at_mut(i);
-            let e = &mut rest[0];
-            if !e.awake || e.hp <= 0. {
-                continue;
-            }
-            let r = e.footprint();
-            for other in prior.iter_mut().filter(|o| o.awake && o.hp > 0.) {
-                let v = e.pos - other.pos;
-                let overlap = r + other.footprint() - v.length();
-                if overlap <= 0. {
-                    continue;
-                }
-                let shift = v.try_normalize().unwrap_or(Vec2::X) * overlap * 0.5;
-                if e.frozen <= 0. {
-                    e.pos = ground(e.pos + shift);
-                }
-                if other.frozen <= 0. {
-                    other.pos = ground(other.pos - shift);
-                }
-            }
-            if self.act != 4 {
-                let v = self.pos - e.pos;
-                if v.length_squared() < (r + 0.30).powi(2) {
-                    self.pos = ground(e.pos + v.try_normalize().unwrap_or(Vec2::Y) * (r + 0.30));
-                }
-            }
-        }
+        self.make_room(dt);
+        self.show_gaits(dt);
     }
 
     fn contacts(&mut self, dt: f32) {
@@ -1014,7 +1151,6 @@ impl Game {
         std::mem::swap(&mut self.fx, &mut self.pending);
         for i in 0..self.pending.len() {
             let mut f = self.pending[i];
-            let prev = f.age;
             f.age += dt;
             match f.contact {
                 Contact::Visual => {
@@ -1031,10 +1167,22 @@ impl Game {
                         continue;
                     }
                 }
+                Contact::Foe(spell) => {
+                    let prev = f.age - dt;
+                    if self.foe_spell(&mut f, prev, spell) {
+                        self.fx.push(f);
+                    }
+                    continue;
+                }
                 Contact::Mark { on } => {
                     if let Some(e) = self.enemies.iter().find(|e| e.id == on) {
                         f.from += e.pos - f.to;
                         f.to = e.pos;
+                    }
+                }
+                Contact::Surge { owner, damage, attack } => {
+                    if self.surge(&f, dt, owner, damage, attack) {
+                        f.contact = Contact::Visual;
                     }
                 }
                 Contact::Warning {
@@ -1052,38 +1200,6 @@ impl Game {
                         self.land(&f, owner, damage, attack);
                     }
                 }
-                Contact::Ray { wave } => {
-                    let a = f.from.lerp(f.to, prev / f.life);
-                    let b = f.from.lerp(f.to, (f.age / f.life).min(1.));
-                    let delta = b - a;
-                    let mut shocked = false;
-                    for j in 0..self.enemies.len() {
-                        let e = &mut self.enemies[j];
-                        if e.hp <= 0. || e.last_wave == wave {
-                            continue;
-                        }
-                        let u =
-                            (delta.dot(e.pos - a) / delta.length_squared().max(1e-8)).clamp(0., 1.);
-                        let touch = a + delta * u;
-                        if touch.distance_squared(e.pos) <= e.footprint().powi(2) {
-                            e.last_wave = wave;
-                            let id = e.id;
-                            // The shock climbs onto the body from where the
-                            // ground spark touched its footing.
-                            self.strike(id, DAMAGE[f.kind], Element::Shock, 1, f.id, Some(touch));
-                            shocked = true;
-                        }
-                    }
-                    if shocked && f.age >= f.life {
-                        // A spark that shocks with its last step is still
-                        // drawn there on that tick.
-                        f.age = f.life;
-                        f.hold = LINGER;
-                        f.contact = Contact::Visual;
-                        self.fx.push(f);
-                        continue;
-                    }
-                }
                 Contact::Projectile { target, damage } => {
                     if let Some(e) = self.target(target) {
                         f.to = e.pos;
@@ -1091,6 +1207,7 @@ impl Game {
                     if f.age >= f.life {
                         if let Some(e) = self.target(target) {
                             let id = e.id;
+                            self.chain.carry(&f);
                             let (element, slot) = match f.kind {
                                 14 => (Element::Fire(f.palm), 2),
                                 12 => (Element::Shock, 4),
@@ -1101,7 +1218,7 @@ impl Game {
                                 self.split(f.to, Some(id), 3, 9.25);
                             }
                         } else if f.kind == 3 {
-                            self.fx.push(Fx::new(10, f.to, f.to, 0.22, 0.4));
+                            self.fly_on(&f, target.is_some());
                         }
                         // The damage and the arrival are one event: keep the
                         // projectile drawn on its target on this very tick.
@@ -1118,6 +1235,14 @@ impl Game {
             }
         }
         self.pending.clear();
+        self.throw_shards();
+    }
+
+    #[cfg(test)]
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn fell_for_test(&mut self, index: usize) {
+        let id = self.enemies[index].id;
+        self.strike(id, 9999., Element::Shock, 4, 0, None);
     }
 
     #[cfg(test)]
@@ -1153,15 +1278,18 @@ impl Game {
         };
         self.alert[e.camp] = true;
         let brittle = e.frozen > 0. && matches!(element, Element::Shock);
-        let (pos, kind) = (e.pos, e.kind);
+        let (pos, kind, camp) = (e.pos, e.kind, e.camp);
         let (height, girth) = (e.height(), e.footprint() * 0.8);
         let radius = e.footprint() * 1.4;
         let mut impact = match element {
             Element::Ice => {
-                e.frozen = if e.kind >= 3 { 0.3 } else { 1.5 };
-                e.windup = 0.;
-                e.act = 0;
-                e.phase = 0.;
+                // A guardian's blow and its warning keep running through the hit.
+                if !e.is_guardian() {
+                    e.frozen = 1.5;
+                    e.windup = 0.;
+                    e.act = 0;
+                    e.phase = 0.;
+                }
                 Fx::new(10, pos, pos, 0.29, radius)
             }
             Element::Shock => {
@@ -1174,12 +1302,17 @@ impl Game {
                 fx
             }
         };
-        e.hp = (e.hp - damage * if brittle { 1.5 } else { 1. }).max(0.);
+        e.hp = (e.hp - e.damage_taken(damage, brittle)).max(0.);
         let killed = e.hp <= 0.;
+        let breaks = shatter::Chain::breaks(killed, tag == 0, kind);
         // The burst stays on the body it struck, and remembers where the
         // blow came from.
         impact.from = from.unwrap_or(pos);
         impact.contact = Contact::Mark { on: id };
+        if breaks {
+            // The body is the ice: it is gone, and its pieces are the impact.
+            self.chain.shatter(&mut impact, e.body, e.dir);
+        }
         self.struck.push(Strike {
             id,
             slot,
@@ -1197,101 +1330,17 @@ impl Game {
         self.fx.push(impact);
         if killed {
             e.act = 5;
-            e.phase = 0.;
+            // A shattered body leaves no fall to play.
+            e.phase = if breaks { 1. } else { 0. };
             e.awake = false;
-            if e.frozen > 0. {
-                self.fx.push(Fx::new(6, pos, pos, 0.74, radius * 2.));
-            }
-            self.drop_loot(kind, pos);
+            self.drop_loot(kind, pos, hordes::holds(camp));
         }
     }
 
     /// Film scripting only: lay free loot on the ground, collected like a drop.
     #[cfg(feature = "film")]
     pub fn film_bait(&mut self, kind: usize, pos: Vec2, count: u32) {
-        self.loot.push(Loot {
-            pos: ground(pos),
-            kind: kind.min(3),
-            count: count.max(1),
-            ready: 0.,
-            reached: false,
-            source: Source::Monster,
-        });
-    }
-
-    fn drop_loot(&mut self, kind: usize, pos: Vec2) {
-        let mut add = |k: usize, x: f32, y: f32, count: u32| {
-            self.loot.push(Loot {
-                pos: ground(pos + vec2(x, y)),
-                kind: k,
-                count,
-                ready: self.t + 0.52,
-                reached: false,
-                source: if kind < 3 {
-                    Source::Monster
-                } else {
-                    Source::Guardian
-                },
-            });
-        };
-        if kind == 4 {
-            for x in [-0.72, 0.72] {
-                add(1, x, -1.25, 1);
-                add(2, x * 2., 0., 1);
-                add(3, x, 1.25, 1);
-            }
-            add(0, 0., 0., 25);
-        } else if kind == 3 {
-            let mut extras = [2, 3, 0];
-            extras.swap(0, (self.rng.next() % 3) as usize);
-            extras.swap(1, 1 + (self.rng.next() % 2) as usize);
-            add(1, 0., -0.8, 1);
-            for (x, k) in [-1.1, 1.1].into_iter().zip(extras) {
-                add(k, x, 0.55, if k == 0 { 5 } else { 1 });
-            }
-        } else {
-            let roll = self.rng.unit();
-            if roll < 0.07 {
-                let count = self
-                    .loot
-                    .iter()
-                    .filter(|p| p.source == Source::Monster && p.kind == 0 && !p.reached)
-                    .count();
-                // A pile already swept up by a roll must be credited in
-                // place, even if the next enemy drops gems further away.
-                let piles = self
-                    .loot
-                    .iter_mut()
-                    .filter(|p| p.source == Source::Monster && p.kind == 0 && !p.reached);
-                let closest = piles.min_by(|a, b| {
-                    a.pos
-                        .distance_squared(pos)
-                        .total_cmp(&b.pos.distance_squared(pos))
-                });
-                if let Some(p) = closest.filter(|p| count >= 3 || p.pos.distance(pos) <= 4.5) {
-                    p.count += 5;
-                    if p.pos.distance(pos) > 4.5 {
-                        p.pos = pos;
-                        p.reached = false;
-                    }
-                } else {
-                    self.loot.push(Loot {
-                        pos,
-                        kind: 0,
-                        count: 5,
-                        ready: self.t + 0.52,
-                        reached: false,
-                        source: Source::Monster,
-                    });
-                }
-            } else if roll < 0.13 {
-                add(1 + (self.rng.next() % 3) as usize, 0., 0., 1);
-            }
-            return;
-        }
-        // The last guardian's drops lie on the ground like any others: the
-        // run stays open so the player can walk over and pick them up.
-        self.bosses -= 1;
+        self.put(kind.min(3), count.max(1), ground(pos), self.t, Source::Monster);
     }
 
     /// Every guardian has fallen and the run is still open: the player may
@@ -1312,30 +1361,6 @@ impl Game {
     /// hold a cleared run open.
     pub fn drops_left(&self) -> usize {
         self.loot.iter().filter(|p| !p.is_find()).count()
-    }
-
-    fn collect(&mut self) {
-        self.loot.retain_mut(|p| {
-            // Remember crossing a fresh drop even during a six-metre roll.
-            // The short reveal time should never make a pickup miss.
-            p.reached |= p.pos.distance_squared(self.pos) <= PICKUP_RADIUS * PICKUP_RADIUS;
-            if !p.shown(self.t) || !p.reached {
-                return true;
-            }
-            self.bag[p.kind] += p.count;
-            if self.t - self.pickup_at > 1.6 {
-                self.pickup = [0; 4];
-            }
-            self.pickup_at = self.t;
-            self.pickup[p.kind] += p.count;
-            self.fx.push(Fx::new(9, p.pos, p.pos, 0.48, 0.85));
-            false
-        });
-        // A cleared run ends by itself once the last drop has been picked up
-        // and its pickup has been seen. No clock ever ends it before that.
-        if self.cleared() && self.drops_left() == 0 && self.t - self.pickup_at >= FAREWELL {
-            self.result = 1;
-        }
     }
 }
 
@@ -1380,7 +1405,7 @@ mod tests {
             assert!(crate::land::path(p), "not on trail {p:?}");
             assert!(p.length() >= 9.);
             for &(a, b) in &exploration::SITES[..i] {
-                assert!(p.distance(vec2(a.into(), b.into())) > 2. * PICKUP_RADIUS);
+                assert!(p.distance(vec2(a.into(), b.into())) > 2. * pickup::TOUCH);
             }
         }
     }
@@ -1396,14 +1421,18 @@ mod tests {
             for &(pos, kind, _) in &sites {
                 assert_ne!(kind, 1);
                 assert!(
-                    g.enemies.iter().all(|e| e.pos.distance(pos) > 8.),
+                    g.enemies
+                        .iter()
+                        // The first horde meets her beside the find at the start.
+                        .filter(|e| e.camp != FINAL + 1)
+                        .all(|e| e.pos.distance(pos) > 8.),
                     "camp near {pos:?} on seed {seed}"
                 );
             }
             for i in 0..100 {
                 let pos = vec2((i % 24) as f32, i as f32);
-                g.drop_loot(1, pos);
-                control.drop_loot(1, pos);
+                g.drop_loot(1, pos, false);
+                control.drop_loot(1, pos, false);
             }
             let snapshot = |l: &Loot| (l.pos, l.kind, l.count);
             assert!(g.loot[..initial].iter().map(snapshot).eq(sites));
@@ -1464,6 +1493,7 @@ mod tests {
     #[test]
     fn first_camp_smart_aim_waits_for_impact_and_clears() {
         let mut g = Game::new(7);
+        g.enemies.retain(|e| e.camp <= FINAL);
         for _ in 0..280 {
             g.step(DT, Vec2::Y, false, None, None, false);
             if g.alert[0] {
@@ -1532,6 +1562,8 @@ mod tests {
     #[test]
     fn warning_is_fixed_ward_blocks_damage_and_regen_waits() {
         let mut g = Game::new(7);
+        // Its slam is up next, which marks the ground under her.
+        g.enemies.iter_mut().filter(|e| e.kind >= 3).for_each(|e| e.attacks = 1);
         g.pos = vec2(0., 184.);
         wait(&mut g, 45);
         let mark = g.fx.iter().find(|f| f.kind == 7).unwrap().to;
@@ -1554,6 +1586,29 @@ mod tests {
     }
 
     #[test]
+    fn frost_preserves_both_guardians_attacks_and_all_hits_deal_half_damage() {
+        let mut g = Game::new(7);
+        for kind in [3, 4] {
+            let e = g.enemies.iter_mut().find(|e| e.kind == kind).unwrap();
+            let (id, hp) = (e.id, e.hp);
+            (e.windup, e.act, e.phase) = (0.5, 4, 0.25);
+            g.hit(id, 59., Element::Ice);
+            let e = g.target(Some(id)).unwrap();
+            assert_eq!((e.hp, e.frozen), (hp - 29.5, 0.));
+            assert_eq!((e.windup, e.act, e.phase), (0.5, 4, 0.25));
+            g.hit(id, 45., Element::Fire(Vec2::Y));
+            g.hit(id, 88., Element::Shock);
+            assert_eq!(g.target(Some(id)).unwrap().hp, hp - 29.5 - 22.5 - 44.);
+        }
+        let e = g.enemies.iter().find(|e| e.kind < 3).unwrap();
+        let (id, hp) = (e.id, e.hp);
+        g.hit(id, 3., Element::Ice);
+        assert_eq!(g.target(Some(id)).unwrap().frozen, 1.5);
+        g.hit(id, 4., Element::Shock);
+        assert_eq!(g.target(Some(id)).unwrap().hp, hp - 3. - 6.);
+    }
+
+    #[test]
     fn ground_rays_sweep_once_and_a_missed_bolt_never_splits() {
         {
             let slot = 1;
@@ -1563,47 +1618,17 @@ mod tests {
             tap(&mut g, slot);
             wait(&mut g, 23);
             let rays = g.fx.iter().filter(|f| f.kind == slot).count();
-            assert_eq!(rays, 22);
-            assert_eq!(g.enemies.last().unwrap().hp, 650.);
+            assert_eq!(rays, stormcrawl::SPARKS);
+            assert_eq!(g.enemies.iter().find(|e| e.kind == 4).unwrap().hp, stone_hp());
             wait(&mut g, 45);
-            assert_eq!(g.enemies.last().unwrap().hp, 650. - DAMAGE[slot]);
+            assert_eq!(g.enemies.iter().find(|e| e.kind == 4).unwrap().hp, stone_hp() - 34.);
             g.step(DT, Vec2::ZERO, false, Some(3), Some(-Vec2::Y * 8.), false);
             for _ in 0..80 {
                 wait(&mut g, 1);
                 assert!(!g.fx.iter().any(|f| f.kind == 13));
             }
-            assert_eq!(g.enemies.last().unwrap().hp, 650. - DAMAGE[slot]);
+            assert_eq!(g.enemies.iter().find(|e| e.kind == 4).unwrap().hp, stone_hp() - 34.);
         }
-    }
-
-    #[test]
-    fn a_roll_claims_fresh_loot_once_and_leaves_distant_drops_alone() {
-        let mut g = Game::new(7);
-        g.loot.clear(); // This fixture supplies the three drops under test.
-        for (x, kind, count) in [(0., 1, 1), (3.55, 0, 5), (3.7, 3, 1)] {
-            g.loot.push(Loot {
-                pos: vec2(x, 1.),
-                kind,
-                count,
-                ready: 0.52,
-                source: Source::Monster,
-                reached: false,
-            });
-        }
-        g.step(DT, Vec2::Y, true, None, None, true);
-        wait(&mut g, 27);
-        assert!(g.pos.y > 5.9);
-        assert_eq!(g.bag, [0; 4]);
-        wait(&mut g, 6);
-        assert_eq!(g.bag, [5, 1, 0, 0]);
-        assert_eq!(g.pickup, g.bag);
-        assert_eq!(g.loot.len(), 1);
-        wait(&mut g, 105);
-        assert_eq!(g.bag, [5, 1, 0, 0]);
-        g.pos = g.loot[0].pos;
-        wait(&mut g, 2);
-        assert_eq!(g.pickup, [0, 0, 0, 1]);
-        assert_eq!(g.bag, [5, 1, 0, 1]);
     }
 
     #[test]
@@ -1655,14 +1680,19 @@ mod tests {
     fn stored_teleports_and_speedups_are_collected_without_activation() {
         let mut g = Game::new(7);
         let initial = g.loot.len();
-        let id = g.enemies.last().unwrap().id;
-        g.hit(id, 999., Element::Shock);
+        let id = g.enemies.iter().find(|e| e.kind == 4).unwrap().id;
+        g.hit(id, 2. * g.target(Some(id)).unwrap().hp, Element::Shock);
         wait(&mut g, 40);
         assert_eq!(g.loot.len(), initial + 7);
         assert_eq!(g.bag, [0; 4]);
+        // She steps onto each of the seven in turn.
+        while let Some(p) = g.loot.iter().find(|l| !l.is_find()).map(|l| l.pos) {
+            assert!(p.distance(vec2(0., 189.)) < 3.);
+            g.pos = p;
+            wait(&mut g, 30);
+            assert!(g.loot.iter().all(|l| l.pos != p));
+        }
         g.pos = vec2(0., 189.);
-        wait(&mut g, 1);
-        assert_eq!(g.pos, vec2(0., 189.));
         assert_eq!(g.loot.len(), initial);
         assert!(g.loot.iter().all(Loot::is_find));
         assert_eq!(g.bag, [25, 2, 2, 2]);

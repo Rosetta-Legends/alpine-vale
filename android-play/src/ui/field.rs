@@ -1,45 +1,15 @@
 //! Markers live in logical screen units, anchored to the same ground as combat.
 use super::*;
-use crate::battle::Enemy;
 
 const RADIUS: f32 = 21.;
-const GAP: f32 = 49.;
 const GOLDEN: Color = Color::new(1., 0.77, 0.25, 1.);
 const ITEMS: [&str; 4] = ["Gems", "Resource chest", "Random teleport", "Speed up"];
 
-struct Pile {
-    base: Vec2,
-    find: bool,
-    items: [u32; 4],
-}
-
-fn piles(g: &Game, origin: Vec2, ppm: f32, size: Vec2) -> Vec<Pile> {
-    let mut result: Vec<Pile> = Vec::new();
-    for loot in g.loot.iter().filter(|l| l.shown(g.t)) {
-        let p = origin + crate::project(loot.pos - g.pos) * ppm;
-        if p.min_element() < -6. || (size - p).min_element() < -6. {
-            continue;
-        }
-        // Merge visually overlapping drops, leaving their actual pickup
-        // locations and amounts independent in the simulation.
-        if let Some(pile) = result.iter_mut().find(|q| {
-            let width = GAP * (1. + q.items.iter().filter(|&&n| n > 0).count() as f32) / 2.;
-            (q.base.y - p.y).abs() < 57. && (q.base.x - p.x).abs() < width
-        }) {
-            pile.items[loot.kind] += loot.count;
-            pile.find |= loot.is_find();
-        } else {
-            let mut items = [0; 4];
-            items[loot.kind] = loot.count;
-            result.push(Pile {
-                base: p,
-                find: loot.is_find(),
-                items,
-            });
-        }
-    }
-    result
-}
+#[path = "covered.rs"]
+mod covered;
+pub use covered::hidden_ground;
+#[path = "items.rs"]
+pub mod items;
 
 // How far the boss arrow may stray from the mage, and where a marker may sit
 // on a boss that is in view.
@@ -120,11 +90,18 @@ fn bearing(hero: Vec2, feet: Vec2, size: Vec2, height: f32, mage: f32) -> (Vec2,
     (hero + heading * distance, heading)
 }
 
-fn guide(g: &Game, enemy: &Enemy, size: Vec2, hero: Vec2, ppm: f32) {
-    let feet = hero + crate::project(enemy.pos - g.pos) * ppm;
-    let height = if enemy.kind == 4 { 3.65 } else { 2.65 } * ppm;
+fn guide(g: &Game, ui: &Layout, wheel: bool, goal: Vec2, height: f32, hero: Vec2, ppm: f32) {
+    let size = vec2(ui.width, ui.height);
+    let feet = hero + crate::project(goal - g.pos) * ppm;
     let mage = crate::battle::gesture::HEIGHT * ppm;
     let (anchor, dir) = bearing(hero, feet, size, height, mage);
+    // A distant boss: the arrow gives way to enemies that stand in its place.
+    let away = feet.min_element() < 0. || (size - feet).min_element() < 0.;
+    let (anchor, seen) = if away {
+        covered::past_enemies(g, ui, wheel, ppm, hero, anchor, dir)
+    } else {
+        (anchor, 1.)
+    };
     let p = anchor + dir * (g.t * 4.5).sin() * 2.;
     // Faceted, dark-outlined double chevron. Keep the scene and warnings
     // visible behind it. The brighter half stays readable on grass and dirt.
@@ -135,68 +112,10 @@ fn guide(g: &Game, enemy: &Enemy, size: Vec2, hero: Vec2, ppm: f32) {
             let cut = c + dir * (if s > 1. { -1.5 } else { 0. }) * span;
             for (side, tint) in [(-1., left), (1., right)] {
                 let corner = c + (dir.perp() * side * 12. - dir * 8.) * s * span;
-                draw_triangle(tip, corner, cut, tint);
+                draw_triangle(tip, corner, cut, alpha(tint, seen));
             }
         }
     }
-}
-
-// Upright, callouts stay below the whole top block: the map and its badge on
-// the left, the gear and the notices on the right.
-fn upright_ceiling(ui: &Layout) -> f32 {
-    ui.map_badge().y + 39.
-}
-
-// A find can enter the camera behind the gear or either thumb. Keep its
-// callout in the play area, but keep the pin on the actual world position.
-fn find_label(ui: &Layout, mut p: Vec2, half: f32, ward: bool) -> Vec2 {
-    let gap = half + RADIUS + 6.;
-    if ui.portrait {
-        // Upright, the map, the gear and the notices fill the top, and a thumb
-        // rests on each side of the bottom. The two thumb blocks nearly meet,
-        // so a callout only ever moves up out of them, never sideways.
-        p.y = p.y.max(upright_ceiling(ui));
-        for (covered, top) in [
-            (p.x - gap < ui.stick.x + 62., ui.stick.y - 92.),
-            (
-                p.x + gap > ui.wheel[1].x - 30.,
-                ui.wheel[0].y.min(ui.wheel[2].y) - 56.,
-            ),
-        ] {
-            if covered {
-                p.y = p.y.min(top);
-            }
-        }
-        return p;
-    }
-    // The objective hint and pickup summary share the top centre.
-    p.y = p.y.max(81.);
-    if p.x + gap > ui.settings.x - 108. {
-        p.y = p.y.max(if ward { 127. } else { 91. });
-    }
-    if p.y < ui.map_badge().y + 39. && p.x - gap < ui.map.x + Layout::MAP_SIZE.x / 2. {
-        let right = ui.map.x + Layout::MAP_SIZE.x / 2. + gap;
-        let below = ui.map_badge().y + 39.;
-        if right - p.x < below - p.y {
-            p.x = right;
-        } else {
-            p.y = below;
-        }
-    }
-    for (edge, top, side) in [
-        (ui.stick.x + 62. + gap, ui.stick.y - 92., 1.),
-        (ui.wheel[1].x - 30. - gap, ui.wheel[2].y - 56., -1.),
-    ] {
-        let dx = (edge - p.x) * side;
-        if p.y > top && dx > 0. {
-            if dx < p.y - top {
-                p.x = edge;
-            } else {
-                p.y = top;
-            }
-        }
-    }
-    p
 }
 
 impl Ui {
@@ -235,73 +154,32 @@ impl Ui {
         }
         let (origin, ppm) = ui.field(pad.zoom);
         let size = vec2(ui.width, ui.height);
-        for pile in piles(g, origin, ppm, size) {
-            let n = pile.items.iter().filter(|&&count| count > 0).count();
-            let half = (n - 1) as f32 * GAP * 0.5;
-            let x = pile.base.x.clamp(half + 26., size.x - half - 26.);
-            let mut y = pile.base.y - 35.;
-            let across_hero = (x - origin.x).abs() < half + 42.
-                && y > origin.y - 1.88 * ppm - 28.
-                && y < origin.y + 29.;
-            let ceiling = if ui.portrait {
-                upright_ceiling(ui)
-            } else {
-                81.
-            };
-            if y < 26. || (pile.find && y < ceiling) || across_hero {
-                y = (pile.base.y + 36.).max(if across_hero { origin.y + 40. } else { 0. });
-            }
-            let at = vec2(x, y.min(size.y - 39.));
-            let at = if pile.find {
-                find_label(ui, at, half, g.shield > 0.)
-            } else {
-                at
-            };
-            let base = pile.base;
-            draw_ellipse(base.x, base.y, 15., 4.5, 0., alpha(BLACK, 0.58));
-            draw_line(base.x, base.y, at.x, at.y, 4., alpha(DARK, 0.8));
-            let mark = if pile.find {
-                Color::from_hex(0x80ffeb)
-            } else {
-                BRASS
-            };
-            draw_line(base.x, base.y, at.x, at.y, 1.5, mark);
-            draw_poly(base.x, base.y, 4, 3.4, 0., mark);
-            if n > 1 {
-                pill(at, half * 2. + 51., 51., alpha(DARK, 0.87));
-            }
-            for (j, (kind, count)) in pile
-                .items
-                .into_iter()
-                .enumerate()
-                .filter(|&(_, c)| c > 0)
-                .enumerate()
-            {
-                let bob = if kind == 0 { 2. * (g.t * 3.).sin() } else { 0. };
-                let pos = at + vec2(j as f32 * GAP - half, bob);
-                self.icon(7 + kind, pos, RADIUS, false);
-                if pile.find && kind == 3 && n == 1 && count == 1 && !super::wordless() {
-                    let time = pos + vec2(7., 18.);
-                    pill(time, 33., 17., DARK);
-                    self.txt("1m", time, small(ui), mark);
-                } else if count > 1 {
-                    let label_at = pos + vec2(7., 18.);
-                    pill(label_at, 31., 17., DARK);
-                    self.txt(&count.to_string(), label_at, small(ui), IVORY);
-                }
-            }
+        let moved = self.items(ui, pad, g, origin, ppm);
+        if g.t - g.pickup_at >= 1.6 {
+            self.notice_low.set(None);
         }
         if pad.guide {
             if let Some(enemy) = map.objective(g) {
-                guide(g, enemy, size, origin, ppm);
+                let height = if enemy.kind == 4 { 3.65 } else { 2.65 } * ppm;
+                guide(g, ui, pad.wheel, enemy.pos, height, origin, ppm);
+            } else if let Some(drop) = g.next_drop() {
+                guide(g, ui, pad.wheel, drop.pos, items::LIFT + RADIUS, origin, ppm);
             }
         }
         if g.t - g.pickup_at < 1.6 && ui.portrait {
             self.pickups_upright(ui, g);
         } else if g.t - g.pickup_at < 1.6 {
             let count = g.pickup.iter().filter(|&&n| n > 0).count();
-            let w = if count <= 2 && !super::wordless() { 183. } else { 87. };
-            let start = vec2((size.x - w * count as f32) * 0.5, 30.);
+            let place = covered::notice_place(self.notice_low.get(), true, moved);
+            self.notice_low.set(place);
+            // Below her it has less room, so it packs closer instead of moving.
+            let low = place == Some(true);
+            let mut w = if count <= 2 && !super::wordless() { 183. } else { 87. };
+            if low {
+                w = f32::min(w, 188. / count as f32);
+            }
+            let y = if low { size.y - 30. } else { 30. };
+            let start = vec2((size.x - w * count as f32) * 0.5, y);
             pill(
                 vec2(size.x * 0.5, start.y),
                 w * count as f32 + 8.,
@@ -315,12 +193,14 @@ impl Ui {
                 .filter(|&(_, n)| n > 0)
                 .enumerate()
             {
-                let p = start + Vec2::X * (w * j as f32 + 18.);
-                self.icon(7 + kind, p, 14., false);
-                if count <= 2 {
+                let tight = w < 80.;
+                let (at, r) = if tight { (12., 10.) } else { (18., 14.) };
+                let p = start + Vec2::X * (w * j as f32 + at);
+                self.icon(7 + kind, p, r, false);
+                if w > 180. {
                     self.txt(ITEMS[kind], p + Vec2::X * 70., 13., IVORY);
                 }
-                self.txt(&format!("+{n}"), p + Vec2::X * (w - 39.), 15., GOLDEN);
+                self.txt(&format!("+{n}"), p + Vec2::X * if tight { w * 0.74 - at } else { w - 39. }, 15., GOLDEN);
             }
         }
     }
@@ -329,29 +209,6 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn opening_fork_rewards_clear_the_gear_and_map() {
-        for (w, h) in [
-            (2388., 1080.),
-            (2424., 1014.),
-            (1920., 1080.),
-            (1600., 1200.),
-        ] {
-            let ui = Layout::new(w, h);
-            for ward in [true, false] {
-                let center = find_label(&ui, vec2(ui.width * 0.5 + 118., 56.), 0., ward);
-                assert!(center.y - RADIUS > 54., "find underneath the opening hint");
-                let p = find_label(&ui, vec2(ui.width - 26., 56.), 0., ward);
-                assert!(p.distance(ui.settings) > RADIUS + 21.);
-                assert!(p.y >= if ward { 126. } else { 90. });
-                let q = find_label(&ui, vec2(39., 72.), 0., ward);
-                assert!(q.x > ui.map.x + 108. || q.y > ui.map_badge().y + 34.);
-                let r = find_label(&ui, ui.wheel[3], 0., ward);
-                assert!(ui.wheel.iter().all(|v| r.distance(*v) > RADIUS + 32.));
-            }
-        }
-    }
-
     #[test]
     fn guidance_tracks_visible_bosses_and_points_into_every_quadrant() {
         let size = vec2(880., 400.);
@@ -433,38 +290,6 @@ mod tests {
                             let feet = vec2(size.x * x as f32 / 24., size.y * y as f32 / 48.);
                             let (p, _) = bearing(hero, feet, size, height, mage);
                             assert!(clear(p), "{note}: boss at {feet} marked at {p}");
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn upright_find_callouts_clear_the_top_block_and_both_thumbs() {
-        for (w, h) in TALL {
-            let ui = Layout::new(w, h);
-            for half in [0., GAP * 0.5, GAP] {
-                for x in 0..=24 {
-                    for y in 0..=48 {
-                        let reach = half + 26.;
-                        let at = vec2(
-                            reach + (ui.width - 2. * reach) * x as f32 / 24.,
-                            (ui.height * y as f32 / 48.).min(ui.height - 39.),
-                        );
-                        let p = find_label(&ui, at, half, true);
-                        let note = format!("{w}x{h}: {at} moved to {p}");
-                        // Its pin stays above the same ground: only the height changes.
-                        assert_eq!(p.x, at.x, "{note}");
-                        // Below the map, its badge, the gear and the notices.
-                        assert!(p.y - RADIUS > ui.map_badge().y + 12., "{note}");
-                        // Off the stick ring and every spell, with air between.
-                        let wide = vec2(half + RADIUS, RADIUS);
-                        let gap = |c: Vec2| ((p - c).abs() - wide).max(Vec2::ZERO).length();
-                        assert!(gap(ui.stick) > 55. + 8., "{note}");
-                        for (i, &slot) in ui.wheel.iter().enumerate() {
-                            let r = if i == 3 { 42. } else { 25. };
-                            assert!(gap(slot) > r + 8., "{note} slot {i}");
                         }
                     }
                 }

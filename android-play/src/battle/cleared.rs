@@ -22,9 +22,32 @@ fn clear(g: &mut Game, main_first: bool) {
     for id in guardians(g, main_first) {
         assert!(!g.cleared() && g.result == 0);
         // A second blow on a fallen guardian must not drop its loot again.
-        g.hit(id, 999., Element::Shock);
-        g.hit(id, 999., Element::Shock);
+        g.hit(id, 9999., Element::Shock);
+        assert!(g.target(Some(id)).is_none());
+        g.hit(id, 9999., Element::Shock);
         wait(g, 1);
+    }
+}
+
+#[test]
+fn loot_arrow_takes_over_and_retargets_until_the_counter_is_zero() {
+    for main_first in [true, false] {
+        let mut g = Game::new(7);
+        g.put(0, 5, vec2(0., 4.), 0., Source::Monster);
+        assert!(g.next_drop().is_none());
+        clear(&mut g, main_first);
+        wait(&mut g, 75);
+        while g.drops_left() != 0 {
+            let item = g.next_drop().expect("a remaining drop has a bearing");
+            assert!(!item.is_find());
+            assert!(g.loot.iter().all(|p| p.is_find()
+                || p.pos.distance_squared(g.pos) >= item.pos.distance_squared(g.pos)));
+            let (uid, spot) = (item.uid, item.pos);
+            g.pos = spot;
+            g.step(DT, Vec2::ZERO, false, None, None, false);
+            assert!(g.loot.iter().all(|p| p.uid != uid));
+        }
+        assert!(g.next_drop().is_none());
     }
 }
 
@@ -58,7 +81,7 @@ fn walking_over_the_drops_gathers_them_and_the_run_ends_once_the_last_pickup_is_
         assert!(g.cleared(), "the run ended with drops still on the ground");
         let before = g.drops_left();
         g.pos = drop;
-        wait(&mut g, 40);
+        wait(&mut g, 60);
         assert!(g.drops_left() < before, "standing on a drop did not pick it up");
         piles += 1;
     }
@@ -96,20 +119,13 @@ fn older_drops_and_map_finds_survive_the_last_guardian() {
     let finds = g.loot.len();
     // Just out of reach of the start, and far from every map find.
     let old = ground(vec2(0., 4.4));
-    assert!(old.length() > PICKUP_RADIUS + 0.5);
-    g.loot.push(Loot {
-        pos: old,
-        kind: 0,
-        count: 5,
-        ready: 0.,
-        reached: false,
-        source: Source::Monster,
-    });
+    assert!(old.length() > pickup::TOUCH + 0.5);
+    g.put(0, 5, old, 0., Source::Monster);
     clear(&mut g, false);
     assert!(g.loot.iter().any(|p| p.pos == old && p.count == 5));
     assert_eq!(g.loot.iter().filter(|p| p.is_find()).count(), finds);
     g.pos = old;
-    wait(&mut g, 2);
+    wait(&mut g, 30);
     assert_eq!(g.bag, [5, 0, 0, 0]);
     assert!(g.cleared());
 }
@@ -119,7 +135,8 @@ fn death_wins_a_tie_with_the_last_guardian() {
     let mut g = Game::new(7);
     let ids = guardians(&g, false);
     for (i, &id) in ids.iter().enumerate() {
-        g.hit(id, 999., Element::Shock);
+        g.hit(id, 9999., Element::Shock);
+        assert!(g.target(Some(id)).is_none());
         if i + 1 == ids.len() {
             g.hp = 0.;
         }
@@ -138,7 +155,7 @@ fn a_cleared_valley_stands_down_and_cannot_hurt_her() {
     let camp = g.enemies.iter().find(|e| e.kind < 3).unwrap().pos;
     g.pos = ground(camp - Vec2::Y * 2.);
     let mut ticks = 0;
-    while !g.fx.iter().any(|f| f.kind == 7) {
+    while !g.fx.iter().any(|f| matches!(f.kind, 7 | 20 | 21)) {
         wait(&mut g, 1);
         ticks += 1;
         assert!(ticks < 240, "the camp never attacked");
@@ -149,10 +166,10 @@ fn a_cleared_valley_stands_down_and_cannot_hurt_her() {
     wait(&mut g, 1);
     // Every camp sleeps, the blows already on their way never land.
     assert!(g.enemies.iter().all(|e| !e.awake));
-    assert!(g.fx.iter().all(|f| f.kind != 7));
+    assert!(g.fx.iter().all(|f| !matches!(f.kind, 7 | 20 | 21)));
     for _ in 0..60 * 20 {
         wait(&mut g, 1);
-        assert!(g.hp >= hp && g.fx.iter().all(|f| f.kind != 7));
+        assert!(g.hp >= hp && g.fx.iter().all(|f| !matches!(f.kind, 7 | 20 | 21)));
     }
     assert!(g.cleared() && g.enemies.iter().all(|e| !e.awake));
 }

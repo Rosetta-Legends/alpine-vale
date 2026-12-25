@@ -12,6 +12,7 @@ fn fight(mut judge: impl FnMut(&Game, &[Seen])) {
     let (id, spot) = (boss.id, boss.pos - Vec2::Y * 3.);
     g.enemies.retain(|e| e.id == id);
     g.film_four_blows(true);
+    g.test_throws();
     let mut batch = Batch::new(None);
     batch.seen = Some(Vec::new());
     for _ in 0..60 * 12 {
@@ -41,22 +42,25 @@ fn drawn(draw: impl FnOnce(&mut Batch)) -> Vec<Seen> {
     batch.seen.unwrap()
 }
 
+// The drawn dust of one foot: over the bodies, and under them.
+fn dust(f: &Fx, foot: Vec2) -> [Vec<Seen>; 2] {
+    [false, true].map(|behind| drawn(|b| b.dust(foot, f, 5, behind)))
+}
+
 #[test]
-fn every_kind_of_blow_is_shown_on_the_tick_it_lands_as_fine_points_only() {
+fn every_kind_of_blow_is_shown_on_the_tick_it_lands() {
     let mut shown = [0u32; 4];
     fight(|g, seen| {
         for f in g.fx.iter().filter(|f| f.kind == 16 && f.age == 0. && f.radius > 0.) {
-            // The clear motes drawn on the struck ground.
-            let centre = crate::project(f.to - g.pos);
-            let on_ground = |q: &&Seen| {
-                let d = q.at - centre;
-                q.alpha >= 0.25 && vec2(d.x, d.y / 0.788).length() <= f.radius + 0.6
-            };
-            let motes: Vec<&Seen> = seen.iter().filter(on_ground).collect();
             let attack = Attack::of(f);
-            assert!(motes.len() >= 20, "{attack:?} shows {} motes", motes.len());
-            // Nothing wide enough to be a lit patch, a disc or a ball.
-            assert!(motes.iter().all(|q| q.reach <= 0.07), "{attack:?} drew a blob");
+            // Earth at the guardian's foot; a stone breaks on its mark.
+            let at = if attack == Attack::Volley { f.to } else { f.from };
+            let at = crate::project(at - g.pos);
+            let mut near = seen.iter().filter(|q| q.alpha >= 0.25 && q.at.distance(at) < 1.6).count();
+            if attack != Attack::Volley {
+                near += dust(f, at)[1].len();
+            }
+            assert!(near >= 20, "{attack:?} shows {near}");
             shown[Attack::ALL.iter().position(|&a| a == attack).unwrap()] += 1;
         }
     });
@@ -64,95 +68,36 @@ fn every_kind_of_blow_is_shown_on_the_tick_it_lands_as_fine_points_only() {
 }
 
 #[test]
-fn a_crystal_comes_up_point_first_with_filled_faces_and_crumbles_from_the_cap() {
-    let mut stomp = sample(16, Attack::Stomp);
-    assert_eq!(stomp.life, 1.3);
-    let spire = Spire::new(Vec2::ZERO, Vec2::X, 3., 0., 77);
-    // How many motes are drawn, and how high the highest one stands.
-    let mut height = |age: f32| {
-        stomp.age = age;
-        let seen = drawn(|b| b.crystal(&spire, &stomp));
-        (seen, stomp.age)
-    };
-    let top = |s: &[Seen]| s.iter().map(|q| -q.at.y).fold(0., f32::max);
-    let (born, _) = height(0.);
-    let (grown, _) = height(0.12);
-    let (late, _) = height(1.2);
-    assert!(top(&born) > 0.3 && top(&grown) > top(&born) * 1.5, "{} {}", top(&born), top(&grown));
-    // A filled face: many fine points, each no wider than the step between
-    // them would leave a gap, and none a blob.
-    assert!(grown.len() > 600, "{}", grown.len());
-    assert!(grown.iter().all(|q| q.reach <= WEAVE_STEP * 1.4));
-    // Neighbours overlap: the median distance to the nearest other mote is
-    // under the drawn radius, so the face reads as filled, not as beads.
-    let mut gaps: Vec<f32> = grown
-        .iter()
-        .take(400)
-        .map(|a| grown.iter().filter(|b| b.at != a.at).map(|b| a.at.distance(b.at)).fold(9., f32::min))
-        .collect();
-    gaps.sort_by(f32::total_cmp);
-    assert!(gaps[gaps.len() / 2] < WEAVE_STEP * 1.05, "median gap {}", gaps[gaps.len() / 2]);
-    // Not a grid: the gaps are spread, not all one size.
-    assert!(gaps[gaps.len() * 9 / 10] - gaps[gaps.len() / 10] > WEAVE_STEP * 0.2);
-    // It crumbles from the cap: fewer motes, and none as high.
-    assert!(late.len() < grown.len() && top(&late) < top(&grown) * 0.8);
-}
-
-#[test]
-fn the_stomp_crown_stands_on_every_side_and_leaves_mage_and_guardian_clear() {
-    let mut stomp = sample(16, Attack::Stomp);
-    stomp.age = 0.2;
+fn a_foot_throws_earth_wide_and_low_and_it_is_gone_within_a_second() {
+    let mut f = sample(16, Attack::Stomp);
     let foot = vec2(0., -3.);
-    let all = drawn(|b| b.eruption(foot, foot, &stomp, 5));
-    assert!(all.len() > 3000 && all.iter().all(|q| q.reach <= 0.06), "{}", all.len());
-    for side in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
-        let there = all.iter().filter(|q| (q.at - foot).dot(side) > 0.8).count();
-        assert!(there >= 30, "{there} motes toward {side}");
-    }
-    // Nothing of the crown over the mage (the dust at the foot is meant to rise round the guardian).
-    let over = |who: Vec2, wide: f32, high: f32| {
-        all.iter().filter(|q| (q.at.x - who.x).abs() < wide && q.at.y < who.y && q.at.y > who.y - high && q.alpha > 0.3).count()
+    let mut at = |age: f32| {
+        f.age = age;
+        dust(&f, foot).concat()
     };
-    assert_eq!(over(Vec2::ZERO, 0.4, 1.3), 0);
+    let wide = |s: &[Seen]| s.iter().map(|q| (q.at.x - foot.x).abs()).fold(0., f32::max);
+    let (born, burst) = (at(0.), at(0.2));
+    assert!(born.len() > 150 && wide(&born) < 1.2, "{} {}", born.len(), wide(&born));
+    assert!(wide(&burst) > 1.8 && wide(&burst) < 4.2, "{}", wide(&burst));
+    assert!(at(1.5).is_empty());
 }
 
 #[test]
-fn a_crystal_steps_aside_from_a_body_it_would_cover() {
-    let mut spire = Spire::new(vec2(0.1, 0.5), Vec2::Y, 4., 0., 3);
-    spire.clear_of(Vec2::ZERO, 0.4, 1.2);
-    let room = 0.4 + spire.half;
-    for along in [0.0, 0.25, 0.5] {
-        let x = spire.base.x + spire.axis.x * along;
-        let y = spire.base.y + spire.axis.y * along;
-        if y < 0.1 && y > -1.2 {
-            assert!(x.abs() >= room - 1e-3, "covers the body at {along}: x {x}");
-        }
-    }
-}
-
-#[test]
-fn a_stomp_warning_rises_round_the_foot_for_the_whole_warning() {
-    let mut mark = sample(7, Attack::Stomp);
-    let foot = vec2(2., -1.);
-    let life = mark.life;
-    let mut look = |age: f32| {
-        mark.age = age;
-        drawn(|b| {
-            b.thin = 1.;
-            b.limit = usize::MAX;
-            b.gather(foot, &mark, age)
-        })
-    };
-    let early = look(0.05);
-    let late = look(life - 0.05);
-    // Seen from the first tick, more by the end, all fine points.
-    assert!(early.len() > 400 && late.len() > early.len(), "{} {}", early.len(), late.len());
-    assert!(late.iter().all(|q| q.reach <= 0.05));
-    // Round the foot, and up in the air, not on the ground.
-    let near = late.iter().filter(|q| q.at.distance(foot) < 3.).count();
-    assert!(near * 10 >= late.len() * 9);
-    let high = late.iter().filter(|q| q.at.y < foot.y - 0.3).count();
-    assert!(high * 2 >= late.len(), "{high} of {}", late.len());
+fn earth_is_never_drawn_over_a_guardian_that_faces_away_nor_thick_over_her() {
+    let mut f = sample(16, Attack::Stomp);
+    f.age = 0.1;
+    // It faces up the screen: its foot is on the far side of its body.
+    f.palm.y = 1. + std::f32::consts::FRAC_PI_2;
+    let [over, under] = dust(&f, vec2(0., -3.));
+    assert!(over.is_empty() && under.len() > 150);
+    // It faces the camera: only what rises behind the foot is under it.
+    f.palm.y = 1. + 3. * std::f32::consts::FRAC_PI_2;
+    let [over, under] = dust(&f, vec2(0., -3.));
+    assert!(over.len() > 60 && under.len() > 60);
+    // Puffs that reach her are thin.
+    let [over, _] = dust(&f, vec2(0.3, -0.4));
+    let on_her = |q: &&Seen| q.reach > 0.1 && q.at.x.abs() < 0.6 && q.at.y > -1.4 && q.at.y < 0.2;
+    assert!(over.iter().filter(on_her).all(|q| q.alpha <= 0.4), "{:?}", over.iter().filter(on_her).map(|q| q.alpha).fold(0., f32::max));
 }
 
 #[test]
@@ -205,6 +150,7 @@ fn report_crystal_frame_build_time() {
     let (id, spot) = (boss.id, boss.pos - Vec2::Y * 3.);
     g.enemies.retain(|e| e.id == id);
     g.film_four_blows(true);
+    g.test_throws();
     let mut batch = Batch::new(None);
     for _ in 0..60 * 30 {
         g.pos = spot;

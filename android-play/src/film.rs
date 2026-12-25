@@ -12,7 +12,7 @@
 //! AlpineFilm.exe --out DIR --frames 900 --seed 7 --size 1920x1080
 //!                [--script FILE] [--pos 6000,100] [--fps 30|60] [--words] [--endcards] [--dry] [--bars damaged]
 //! ```
-//! Writes `f0000.png ...`, `events.tsv`, `state.tsv`, `foes.tsv` and `film log.txt` to DIR.
+//! Writes `f0000.png ...`, `events.tsv`, `state.tsv`, `foes.tsv`, `loot.tsv` and `film log.txt` to DIR.
 //! `--dry` plays the same game without drawing, saving frames or waiting on the display.
 //! `--words` keeps the interface's words. By default only numbers stay. With
 //! `--endcards`, the Defeated sheet and the Victory art are drawn after the run
@@ -27,7 +27,7 @@ use std::path::PathBuf;
 pub const TITLE: &str = "Alpine Vale Film";
 const CHILD: &str = "ALPINE_FILM_CHILD";
 const DT: f32 = 1. / 60.;
-const HEIGHT: [f32; 5] = [crate::battle::gesture::HEIGHT, 1.62, 1.54, 2.65, 3.65];
+const HEIGHT: [f32; crate::battle::TALL.len()] = crate::battle::TALL;
 // A hit counts as visibly touched when a drawn spell quad is this close (metres).
 const CONTACT: f32 = 0.3;
 
@@ -653,7 +653,6 @@ struct Watch {
     dodge: f32,
     hp: f32,
     result: i32,
-    bag: [u32; 4],
     awake: Vec<usize>,
 }
 
@@ -665,7 +664,6 @@ impl Watch {
             dodge: g.dodge,
             hp: g.hp,
             result: g.result,
-            bag: g.bag,
             awake: awake_camps(g),
         }
     }
@@ -714,7 +712,17 @@ fn foe_rows(g: &Game, out: &mut String) {
             .map(|f| (f.life - f.age).max(0.))
             .fold(f32::INFINITY, f32::min);
         let windup = if windup.is_finite() { windup } else { 0. };
-        let _ = writeln!(out, "{:.4}\t{}\t{}\t{:.3}\t{:.3}\t{:.1}\t{:.3}", g.t, e.id, e.kind, e.pos.x, e.pos.y, e.hp, windup);
+        let _ = writeln!(out, "{:.4}\t{}\t{}\t{:.3}\t{:.3}\t{:.1}\t{:.3}\t{:.2}", g.t, e.id, e.kind, e.pos.x, e.pos.y, e.hp, windup, e.footprint());
+    }
+}
+
+/// One loot.tsv row per item on the ground. `shown` is 1 when its own icon is
+/// drawn in this frame: a hidden drop, one out of view or a sheet over the field gives 0.
+fn loot_rows(g: &Game, ui: &Layout, pad: &Pad, out: &mut String) {
+    let drawn = if pad.map || pad.paused { vec![] } else { crate::ui::items::drawn(ui, pad.zoom, g) };
+    for l in &g.loot {
+        let shown = drawn.contains(&l.uid) as u8;
+        let _ = writeln!(out, "{:.4}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{shown}", g.t, l.uid, LOOT[l.kind.min(3)], l.count, l.origin(), l.pos.x, l.pos.y);
     }
 }
 
@@ -755,10 +763,9 @@ fn happened(g: &Game, w: &mut Watch, out: &mut String) {
             row("kill", format!("{} {}", ELEMENT[s.element as usize], s.id), s.pos);
         }
     }
-    for k in 0..4 {
-        if g.bag[k] > w.bag[k] {
-            row("pickup", format!("{} {}", LOOT[k], g.bag[k] - w.bag[k]), g.pos);
-        }
+    for p in &g.taken {
+        let detail = format!("{} {} {} {:.3} {:.3} {:.3}", LOOT[p.kind.min(3)], p.count, p.uid, p.at.x, p.at.y, p.gap);
+        row("pickup", detail, g.pos);
     }
     let awake = awake_camps(g);
     for c in awake.iter().filter(|c| !w.awake.contains(c)) {
@@ -807,11 +814,16 @@ async fn run() {
         target
     });
 
-    let field = (!dry).then(|| crate::Field {
-        ui: crate::ui::Ui::load(),
-        land: crate::land::Land::load(),
-        actors: crate::actors::Actors::load(),
-        sparks: crate::sparks::Sparks::load(),
+    let field = (!dry).then(|| {
+        let mut queue = crate::pictures();
+        crate::Field {
+            ui: crate::ui::Ui::load(&mut queue),
+            land: crate::land::Land::load(),
+            actors: crate::actors::Actors::load(&mut queue),
+            ice: crate::ice::Ice::load(&mut queue),
+            rush: crate::rush::Rush::load(&mut queue),
+            sparks: crate::sparks::Sparks::load(&mut queue),
+        }
     });
     if let Some(field) = &field {
         field.sparks.audit();
@@ -848,6 +860,7 @@ async fn run() {
     let _ = writeln!(log, "bars: as in the game, every bar waits for the first wound{}", if bars_flag.is_some() { " (--bars is no longer needed and changes nothing)" } else { "" });
     let _ = writeln!(log, "zoom: {:.2}{}", pad.zoom, if script.zoom.is_some() { " (script)" } else { " (game default)" });
     let _ = writeln!(log, "pilot: {}", if script.manual { "auto = off (only the script moves and casts)" } else { "auto = on" });
+    let _ = writeln!(log, "{}", crate::battle::rules());
     for n in &script.notes {
         let _ = writeln!(log, "script: {n}");
     }
@@ -862,8 +875,8 @@ async fn run() {
         let _ = writeln!(log, "attacks = {:?}: guardians cycle this order{}", script.attacks, if unknown.is_empty() { String::new() } else { format!(" (dropped unknown {unknown:?})") });
     }
     let mut ev = String::from("t\tkind\tdetail\tx\ty\n");
-    let mut foes = String::from("t\tid\tkind\tx\ty\thp\twindup\n");
-    let mut tick = 0u64;
+    let mut foes = String::from("t\tid\tkind\tx\ty\thp\twindup\tradius\n");
+    let mut items = String::from("t\tuid\tkind\tcount\tsource\tx\ty\tshown\n");
     let mut sheets = (pad.paused, pad.map);
     let mut st = String::from("frame\tt\thero_x\thero_y\tfacing_x\tfacing_y\tawake_camps\thp\tshield\tscreen_x\tscreen_y\tppm\n");
     let (tx, rx) = std::sync::mpsc::sync_channel::<(PathBuf, Vec<u8>)>(6);
@@ -949,6 +962,7 @@ async fn run() {
             }
             let down = hands.feed(&layout, th, &mut events);
             pad.read_touches(&layout, &g, DT, ppm, center, &mut events, &down);
+            g.hidden_ground = crate::ui::hidden_ground(&layout, pad.zoom, pad.wheel);
             pad.tick(&mut g);
             // Sheets opened or closed by a tap (scripted or not).
             if (pad.paused, pad.map) != sheets {
@@ -961,10 +975,7 @@ async fn run() {
             }
             happened(&g, &mut watch, &mut ev);
             strikes.extend(g.struck.iter().map(|s| (g.t, *s)));
-            if tick % 6 == 0 {
-                foe_rows(&g, &mut foes);
-            }
-            tick += 1;
+            foe_rows(&g, &mut foes);
             if g.result != 0 {
                 ended += DT;
             }
@@ -988,6 +999,7 @@ async fn run() {
             center.y,
             ppm
         );
+        loot_rows(&g, &layout, &pad, &mut items);
         let (Some(field), Some(target)) = (&field, &target) else {
             kills += strikes.iter().filter(|(_, s)| s.killed).count() as u32;
             continue;
@@ -1002,8 +1014,8 @@ async fn run() {
         field.ui.draw(&layout, &g, &pad, &chart, shown);
         // Audit: was each hit of this frame visibly touched by a drawn spell quad?
         for (t, s) in strikes {
-            let kind = g.enemies.iter().find(|e| e.id == s.id).map_or(1, |e| e.kind);
-            let d = field.sparks.contact(&g, s.pos, HEIGHT[kind.min(4)]);
+            let kind = g.enemies.iter().find(|e| e.id == s.id).map_or(1, |e| e.body);
+            let d = field.sparks.contact(&g, s.pos, HEIGHT[kind]);
             let _ = writeln!(ev, "{t:.4}\tdrawn\t{} {} {:.3}\t{:.3}\t{:.3}", s.id, s.slot, d.min(99.), s.pos.x, s.pos.y);
             if d <= CONTACT {
                 let _ = writeln!(ev, "{t:.4}\tcontact\t{} {}\t{:.3}\t{:.3}", s.id, s.slot, s.pos.x, s.pos.y);
@@ -1056,6 +1068,7 @@ async fn run() {
     let _ = std::fs::write(out.join("events.tsv"), ev);
     let _ = std::fs::write(out.join("state.tsv"), st);
     let _ = std::fs::write(out.join("foes.tsv"), foes);
+    let _ = std::fs::write(out.join("loot.tsv"), items);
     let _ = std::fs::write(out.join("layout.tsv"), keep_out(&Layout::new(width as f32, height as f32)));
     let _ = std::fs::write(out.join("film log.txt"), log);
     std::process::exit(0);

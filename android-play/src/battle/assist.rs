@@ -123,7 +123,7 @@ impl Game {
                 continue;
             }
             let brittle = fx.kind == 12 && enemy.frozen > fx.life - fx.age;
-            remaining -= if brittle { 1.5 * damage } else { damage };
+            remaining -= enemy.damage_taken(damage, brittle);
             if remaining <= 0. {
                 return true;
             }
@@ -219,6 +219,20 @@ mod tests {
         assert_eq!(g.cd[5], 0.8);
         assert_eq!(g.released_at[5], g.t);
         assert!(g.fx.iter().any(|f| f.kind == 5 && f.to == vec2(3., 4.)));
+    }
+
+    #[test]
+    fn assisted_aim_waits_for_enough_damage_to_finish_a_guardian() {
+        for kind in [3, 4] {
+            let mut g = field(&[vec2(0., 6.), vec2(0., 7.)]);
+            g.enemies[0].kind = kind;
+            let mut ice = Fx::new(3, g.pos, g.enemies[0].pos, 0.25, 0.18);
+            ice.contact = Contact::Projectile { target: Some(0), damage: DAMAGE[3] };
+            g.fx.push(ice);
+            assert_eq!(g.assisted_target(3), Some(0));
+            g.fx.push(ice);
+            assert_eq!(g.assisted_target(3), Some(1));
+        }
     }
 
     #[test]

@@ -2,15 +2,20 @@
 //! meshes, their placements, collision circles and the same branching trail network.
 use macroquad::prelude::*;
 use std::cell::Cell;
+#[path = "land/moon.rs"]
+mod moon;
+#[path = "land/brook.rs"]
+mod brook;
+#[path = "land/wakes.rs"]
+mod wakes;
+#[path = "land/canopy.rs"]
+mod canopy;
+#[path = "land/turf.rs"]
+mod turf;
 
 const FORESHORTEN: f32 = 0.788;
 /// How see-through a tree gets at most while it covers her (1 = solid).
-pub const TREE_FLOOR: f32 = 0.55;
-/// Seconds for a tree to go all the way between solid and TREE_FLOOR.
-pub const TREE_EASE: f32 = 0.45;
-// A tree thins only where it really covers a body on screen.
-const TREE_PAD: f32 = 0.15;
-const TREE_BAND: f32 = 0.6;
+pub const TREE_FLOOR: f32 = 0.50;
 /// Enemies and drops this close to her may thin the tree that hides them.
 pub const TREE_WATCH: f32 = 6.;
 const PATHS: &[u8] = include_bytes!("../assets/land/paths.bin");
@@ -62,10 +67,60 @@ impl TrailTiles {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Obstacle {
+    center: Vec2,
+    radii: Vec2,
+}
+
+impl Obstacle {
+    fn rock(base: Vec2, size: Vec2) -> Self {
+        // Rock art is anchored 63% down the sprite. Keep room for boots
+        // beyond the top as well as the visible sides of the boulder.
+        let depth = size.y / FORESHORTEN;
+        Self {
+            center: base + Vec2::Y * (depth * 0.13),
+            radii: size * vec2(0.48, 0.5 / FORESHORTEN) + Vec2::splat(0.23),
+        }
+    }
+}
+
+// Share the same small trunk footprint for running, rolling, knockback and AI.
+// The extra clearance around rock art stays exclusive to the player.
+fn bases() -> &'static [[f32; 3]] {
+    static BASES: std::sync::OnceLock<Vec<[f32; 3]>> = std::sync::OnceLock::new();
+    BASES.get_or_init(|| records::<3>(SOLIDS).chain(moon::trunks()).collect())
+}
+
+fn obstacles() -> &'static [Obstacle] {
+    static SHAPES: std::sync::OnceLock<Vec<Obstacle>> = std::sync::OnceLock::new();
+    SHAPES.get_or_init(|| {
+        let mut shapes = Vec::new();
+        let rocks: Vec<_> = records::<9>(PROPS).filter(|row| row[1] <= 6.).map(Plant::new).collect();
+        for &[x, y, r] in bases() {
+            let center = vec2(x, y);
+            let shape = match rocks.iter().find(|p| p.foot == center) {
+                Some(rock) => Obstacle::rock(center, rock.rock_size()),
+                None => Obstacle { center, radii: Vec2::splat(r + 0.24) },
+            };
+            shapes.push(shape);
+        }
+        shapes.extend(moon::outcrops().map(|(p, size)| Obstacle::rock(p, size)));
+        shapes
+    })
+}
+
+// Conservative footprints for routing to loot. Include both sets of
+// collision bounds, since the final position resolves against both.
+pub(crate) fn blocking_bounds() -> impl Iterator<Item = (Vec2, Vec2)> {
+    let physical = bases().iter().map(|&[x, y, r]| (vec2(x, y), Vec2::splat(r + 0.24)));
+    physical.chain(obstacles().iter().map(|o| (o.center, o.radii)))
+}
+
 pub fn resolve(mut pos: Vec2) -> Vec2 {
     for _ in 0..4 {
         let mut moved = false;
-        for [x, y, r] in records::<3>(SOLIDS) {
+        for &[x, y, r] in bases() {
             let away = pos - vec2(x, y);
             let radius = r + 0.24;
             if away.length_squared() < radius * radius {
@@ -75,6 +130,29 @@ pub fn resolve(mut pos: Vec2) -> Vec2 {
                     Vec2::X
                 };
                 pos = vec2(x, y) + normal * (radius + 0.001);
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    pos
+}
+
+/// The hero needs extra clearance on the camera's far side of a boulder.
+/// Keep this out of the navigation and loot tests that use the physical base.
+pub fn clear_rocks(mut pos: Vec2) -> Vec2 {
+    for _ in 0..8 {
+        let mut moved = false;
+        for &Obstacle { center, radii } in obstacles() {
+            let away = pos - center;
+            if away.x.abs() >= radii.x || away.y.abs() >= radii.y {
+                continue;
+            }
+            let local = away / radii;
+            if local.length_squared() < 1. {
+                pos = center + radii * local.normalize_or(Vec2::X) * 1.001;
                 moved = true;
             }
         }
@@ -95,34 +173,55 @@ struct View {
     max: Vec2,
 }
 
-/// The drawn opacity of one tree, eased toward its target over game time.
+/// Physical contact is always measured at the world-space feet. Items can
+/// be seen through leaves but never push a shrub or activate a flower.
 #[derive(Clone, Copy)]
-struct Fade {
-    value: f32,
-    last: f32,
+pub(crate) struct Subject {
+    foot: Vec2,
+    height: f32,
 }
-impl Default for Fade {
-    fn default() -> Self {
-        Self { value: 1., last: 0. }
+
+impl Subject {
+    pub(crate) fn actor(foot: Vec2, height: f32) -> Self {
+        Self { foot, height }
+    }
+    pub(crate) fn item(foot: Vec2) -> Self {
+        Self { foot, height: 0. }
     }
 }
-impl Fade {
-    fn step(&mut self, target: f32, time: f32) -> f32 {
-        let dt = time - self.last;
-        self.last = time;
-        if dt < 0. {
-            // A new run: start solid, never pop.
-            self.value = 1.;
-        } else if dt > 0.25 {
-            // Off screen for a while: it shows up as it should be.
-            self.value = target;
-        } else {
-            let rate = (1. - TREE_FLOOR) / TREE_EASE;
-            self.value += (target - self.value).clamp(-rate * dt, rate * dt);
+
+#[derive(Default, Clone, Copy)]
+struct Contact {
+    strength: f32,
+    push: f32,
+}
+
+fn contact(root: Vec2, width: f32, subjects: &[Subject]) -> Contact {
+    // Only the central, rooted part of a clump is solid. Its outermost
+    // leaves and the transparent padding on the atlas are not collision.
+    let spread = vec2(0.34, 0.19) * width;
+    let mut best = Contact::default();
+    for body in subjects {
+        if body.height == 0. {
+            continue;
         }
-        self.value
+        let delta = root - body.foot;
+        let reach = spread + Vec2::splat((body.height * 0.095).min(0.35));
+        if delta.x.abs() >= reach.x || delta.y.abs() >= reach.y {
+            continue;
+        }
+        let q = delta / reach;
+        let d2 = q.length_squared();
+        if d2 < 1. {
+            let strength = smooth(1. - d2);
+            if strength > best.strength {
+                best = Contact { strength, push: strength * (q.x * 3.2).clamp(-1., 1.) };
+            }
+        }
     }
+    best
 }
+
 impl View {
     fn new(hero: Vec2, origin: Vec2, ppm: f32, time: f32, screen: Vec2) -> Self {
         let lo = hero - vec2(origin.x, (screen.y - origin.y) / FORESHORTEN) / ppm;
@@ -160,36 +259,31 @@ struct Frame {
 }
 #[derive(Clone, Copy, Default)]
 struct Spring {
-    lean: Vec2,
-    velocity: Vec2,
+    lean: f32,
+    velocity: f32,
     last: f32,
 }
 impl Spring {
-    fn step(&mut self, delta: Vec2, radius: f32, time: f32) -> Vec2 {
+    fn step(&mut self, target: f32, time: f32) -> f32 {
         let dt = time - self.last;
         self.last = time;
-        if dt > 0.25 || dt < 0. {
-            self.lean = Vec2::ZERO;
-            self.velocity = Vec2::ZERO;
+        if !(0. ..=0.25).contains(&dt) {
+            self.lean = 0.;
+            self.velocity = 0.;
         }
-        let depth = radius - delta.length();
-        let (target, k, damping) = if depth > 0. {
-            let axis = if delta.length_squared() > 0.001 {
-                delta.normalize()
-            } else {
-                Vec2::X
-            };
-            (axis * (0.90 * smooth(depth / (radius * 0.66))), 32., 0.82)
-        } else {
-            (Vec2::ZERO, 15., 0.46)
-        };
+        if target == 0. && self.lean.abs() < 0.001 && self.velocity.abs() < 0.01 {
+            self.lean = 0.;
+            self.velocity = 0.;
+            return 0.;
+        }
+        let (k, damping) = if target != 0. { (32., 0.88) } else { (21., 0.93) };
         let delta_t = dt.clamp(0., 0.1);
         let n = (delta_t * 120.).ceil().max(1.) as usize;
         let h = delta_t / n as f32;
         for _ in 0..n {
             let force = (target - self.lean) * (k * k) - self.velocity * (2. * damping * k);
             self.velocity += force * h;
-            self.lean = (self.lean + self.velocity * h).clamp_length_max(0.96);
+            self.lean = (self.lean + self.velocity * h).clamp(-1., 1.);
         }
         self.lean
     }
@@ -204,7 +298,6 @@ struct Plant {
     radius: f32,
     seed: f32,
     spring: Cell<Spring>,
-    fade: Cell<Fade>,
 }
 impl Plant {
     fn new([frame, kind, x, y, w, h, height, radius, seed]: [f32; 9]) -> Self {
@@ -217,50 +310,29 @@ impl Plant {
             radius,
             seed,
             spring: Cell::default(),
-            fade: Cell::default(),
         }
     }
     fn tree(&self) -> bool {
         (7..=10).contains(&self.kind)
     }
+    fn crown_size(&self) -> Vec2 {
+        vec2(self.radius * 2.04, self.height * 0.66 + self.radius * 0.60)
+    }
+    fn rock_size(&self) -> Vec2 {
+        vec2(2.13 * self.radius, (1.02 * self.radius + self.height * 0.68).max(0.5))
+    }
     fn brush(&self) -> bool {
         matches!(self.kind, 11 | 12 | 23..)
-    }
-    /// How see-through this tree should be for a body standing at `body`.
-    fn opacity(&self, body: Vec2) -> f32 {
-        if !self.tree() {
-            return 1.;
-        }
-        let delta = body - self.foot;
-        if delta.y < 0. {
-            // She stands in front of it: the tree never hides her.
-            return 1.;
-        }
-        // Test the trunk and two levels of crown against the camera ray.
-        // The whole tree is depth-resolved once in the bake, so every
-        // overlapping branch together still shows a covered body.
-        let mut gap = f32::MAX;
-        for (level, width, depth) in [(0.23, 0.17, 0.27), (0.59, 1., 0.39), (0.83, 0.67, 0.22)] {
-            let r = width * self.radius + TREE_PAD;
-            // The baked crown reaches well below its foot on screen (seen in
-            // film stills), so its height stays as the bake measured it.
-            let y = depth * self.height + 0.80;
-            let delta_y = delta.y * FORESHORTEN + 0.52 - level * self.height * 0.616;
-            gap = gap.min(vec2(delta.x, delta_y * r / y).length() - r);
-        }
-        // The fade runs over the first TREE_BAND of real overlap, never before it.
-        TREE_FLOOR + (1. - TREE_FLOOR) * smooth(1. + gap / TREE_BAND)
-    }
-
-    /// The target for this frame: her, or an enemy or drop near her that it hides.
-    fn target(&self, hero: Vec2, near: &[Vec2]) -> f32 {
-        near.iter().fold(self.opacity(hero), |o, &p| o.min(self.opacity(p)))
     }
 }
 
 pub struct Land {
+    habitat: moon::Habitat,
+    brook: brook::Brook,
+    wakes: wakes::Wakes,
     meadow: Texture2D,
     trail: Texture2D,
+    turf: turf::Turf,
     tiles: TrailTiles,
     grove: Texture2D,
     frames: Vec<Frame>,
@@ -275,8 +347,12 @@ impl Land {
             texture
         };
         Self {
-            meadow: texture(include_bytes!("../assets/land/meadow.jpg")),
-            trail: texture(include_bytes!("../assets/land/trail.jpg")),
+            habitat: moon::Habitat::new(),
+            brook: brook::Brook::new(),
+            wakes: wakes::Wakes::new(),
+            meadow: moon::meadow(),
+            trail: texture(include_bytes!("../assets/vale/pathbed.jpg")),
+            turf: turf::Turf::default(),
             tiles: TrailTiles::new(),
             grove: texture(include_bytes!("../assets/land/grove.png")),
             frames: records::<7>(FRAMES)
@@ -292,11 +368,12 @@ impl Land {
 
     /// A single small mesh is reused per visible tile. Omit empty soil
     /// triangles so looking across the meadows costs little overdraw.
-    fn floor(&self, view: View, dirt: bool) {
+    fn floor(&self, view: View, dirt: bool, quiet: f32) {
         let (tex, span, n) = if dirt {
             (&self.trail, 4, 24)
         } else {
-            (&self.meadow, 12, 18)
+            // Halve blade size, preserving the lighting sample density per metre.
+            (&self.meadow, 4, 10)
         };
         let mut tile = Mesh {
             vertices: Vec::with_capacity(625),
@@ -314,40 +391,23 @@ impl Land {
                 tile.vertices.clear();
                 tile.indices.clear();
                 let corner = vec2((tx * span) as f32, (ty * span) as f32);
+                let spots = self.turf.tile(dirt, tx, ty, span, n);
                 for j in 0..=n {
                     for i in 0..=n {
                         let mut uv = vec2(i as f32, j as f32) / n as f32;
                         let p = corner + uv * span as f32;
                         let at = view.project(p);
-                        let color = if dirt {
-                            let (cover, value) = soil(tx * n + i, ty * n + j);
-                            let a = cover & 127;
-                            let light = if a == 0 {
-                                0.74
-                            } else {
-                                (value as f32 / 255.) * shade(p, view.time)
-                            };
-                            [
-                                (light * 255.) as u8,
-                                (light * 253.) as u8,
-                                (light * 249.) as u8,
-                                (a as f32 * 2.06) as u8,
-                            ]
-                        } else {
-                            let sun = shade(p, view.time);
-                            let gust = (p.x * 1.5 + p.y * 1.1 + view.time * 2.1).sin();
-                            // Anchor the tile boundaries to keep wind seamless.
-                            let free = uv * (Vec2::ONE - uv);
-                            uv += vec2(0.004, 0.002) * free * gust;
-                            let dry =
-                                (p.x * 0.97 - p.y * 0.65).sin() * (p.x * 0.21 + p.y * 0.55).sin();
-                            [
-                                (sun * (237. + 17. * dry)) as u8,
-                                (sun * (234. + 5. * dry)) as u8,
-                                (sun * 250.) as u8,
-                                255,
-                            ]
-                        };
+                        let mut color = spots[(j * stride + i) as usize].colour(view.time);
+                        // Relax the contrast of the whole clearing during encounters.
+                        // There is no light source following individual footsteps.
+                        if quiet > 0. {
+                            let mix = quiet * 0.26;
+                            for (c, mid) in color[..3].iter_mut().zip([224.,230.,233.]) {
+                                *c = (*c as f32 * (1. - mix) + mid * mix) as u8;
+                            }
+                        }
+                        if dirt && tx & 1 != 0 { uv.x = 1. - uv.x; }
+                        if dirt && ty & 1 != 0 { uv.y = 1. - uv.y; }
                         let mut v = Vertex::new2(at.extend(0.), vec2(uv.x, 1. - uv.y), WHITE);
                         v.color = color;
                         tile.vertices.push(v);
@@ -375,17 +435,25 @@ impl Land {
         }
     }
 
-    fn draw(&self, view: View, shadow: bool, front: bool, near: &[Vec2]) {
+    fn draw(&self, view: View, shadow: bool, front: bool, subjects: &[Subject]) {
         // The exporter sorts by descending distance up the field. Restrict
         // the slice to the viewport plus the tallest crowns and their shadows.
         let begin = self.plants.partition_point(|p| p.foot.y > view.max.y + 7.);
         let end = self.plants.partition_point(|p| p.foot.y > view.min.y - 14.);
+        // Merge both sets of crowns in root depth order. Shadows always
+        // stay under the actors, even when a crown crosses in front.
+        let mut landmarks = self.habitat.landmarks(view, front, shadow).peekable();
         for plant in &self.plants[begin..end] {
-            if !shadow && (plant.foot.y < view.hero.y) != front {
+            while landmarks.peek().is_some_and(|s| s.pos.y > plant.foot.y) {
+                self.habitat.landmark(landmarks.next().unwrap(), view, subjects);
+            }
+            // Only trees have an overhead canopy. Keep low brush and solid
+            // stone under the actor pass, even at the edge of a dodge.
+            if !shadow && (plant.tree() && plant.foot.y < view.hero.y) != front {
                 continue;
             }
             let reach = if plant.tree() {
-                plant.height * 0.9 + 2.
+                (plant.crown_size().y / FORESHORTEN).max(plant.height * 0.9 + 2.)
             } else {
                 plant.radius * 2.8 + 0.7
             };
@@ -396,28 +464,36 @@ impl Land {
             {
                 continue;
             }
+            if plant.kind > 10 && moon::submerged(plant.foot) {
+                continue;
+            }
+            if !shadow && plant.kind <= 10 {
+                self.habitat.solid(plant, view, if front { subjects } else { &[] });
+                continue;
+            }
             let frame = &self.frames[plant.frame + usize::from(shadow)];
             let root = view.project(plant.foot);
-            let mut scale = plant.size * (view.ppm / frame.ppm);
+            let scale = plant.size * (view.ppm / frame.ppm)
+                * if plant.kind > 10 { 0.76 } else { 1. };
             let mut angle = 0.;
             let mut color = WHITE;
             if !shadow {
-                let lit = (shade(plant.foot, view.time) * 1.05 + plant.seed * 0.1).min(1.);
-                let mut fade = plant.fade.get();
-                let alpha = fade.step(plant.target(view.hero, near), view.time);
-                plant.fade.set(fade);
-                color = Color::new(lit, lit, lit, alpha);
-                let phase = view.time * 1.33 + plant.seed * 39. + plant.foot.x * 0.22;
-                if plant.tree() {
-                    angle = 0.006 * phase.sin() + 0.002 * (phase * 2.23).sin();
-                } else if plant.brush() {
+                let lit = moon::plant_tint(plant.foot, view.time, plant.seed);
+                color = Color::new(lit.x, lit.y, lit.z, 1.);
+                if plant.brush() {
+                    let width = frame.source.w * plant.size.x * 0.76 / frame.ppm;
+                    let near = smooth(1. - plant.foot.distance(view.hero) / (1. + width * 0.55).min(2.4));
+                    let light = lit.lerp(Vec3::ONE, 0.52 * near);
+                    color = Color::new(light.x, light.y, light.z, 1.);
+                    let push = contact(plant.foot, width, subjects).push;
                     let mut spring = plant.spring.get();
-                    let lean = spring.step(plant.foot - view.hero, plant.radius + 0.28, view.time);
+                    angle = spring.step(push, view.time) * 0.145;
                     plant.spring.set(spring);
-                    angle = lean.x * 0.48 + 0.029 * phase.sin();
-                    scale.y *= 1. + 0.24 * lean.y - 0.20 * lean.length_squared();
                 }
+            } else if plant.kind > 10 {
+                color.a = 0.4;
             }
+            gl_use_default_material();
             let at = root - frame.pivot * scale;
             let size = vec2(frame.source.w, frame.source.h) * scale;
             draw_texture_ex(
@@ -434,20 +510,33 @@ impl Land {
                 },
             );
         }
+        for tree in landmarks {
+            self.habitat.landmark(tree, view, subjects);
+        }
+        gl_use_default_material();
     }
 
-    /// `near`: living enemies and drops within TREE_WATCH of her; a tree hiding
-    /// one of them thins as it would for her.
-    pub fn ground(&self, hero: Vec2, centre: Vec2, ppm: f32, time: f32, screen: Vec2, near: &[Vec2]) {
+    pub fn ground(&self, hero: Vec2, centre: Vec2, ppm: f32, time: f32, screen: Vec2, subjects: &[Subject]) {
         let view = View::new(hero, centre, ppm, time, screen);
-        self.floor(view, false);
-        self.floor(view, true);
-        self.draw(view, true, false, near);
-        self.draw(view, false, false, near);
+        let quiet = subjects.iter().skip(1).filter(|s| s.height > 0.)
+            .map(|s| smooth((TREE_WATCH - s.foot.distance(hero)) / 2.))
+            .fold(0_f32, f32::max);
+        self.floor(view, false, quiet);
+        self.floor(view, true, quiet);
+        self.brook.draw(view, &self.habitat);
+        self.wakes.draw(view);
+        self.draw(view, true, false, subjects);
+        self.habitat.undergrowth(view, subjects);
+        self.draw(view, false, false, subjects);
+        self.habitat.sunlight(view);
+        gl_use_default_material();
     }
 
-    pub fn foreground(&self, hero: Vec2, centre: Vec2, ppm: f32, time: f32, screen: Vec2, near: &[Vec2]) {
-        self.draw(View::new(hero, centre, ppm, time, screen), false, true, near);
+    pub fn foreground(&self, hero: Vec2, centre: Vec2, ppm: f32, time: f32, screen: Vec2, subjects: &[Subject]) {
+        let view = View::new(hero, centre, ppm, time, screen);
+        self.wakes.waterline(view);
+        self.brook.spray(view);
+        self.draw(view, false, true, subjects);
     }
 }
 
@@ -487,27 +576,13 @@ mod tests {
     }
 
     #[test]
-    fn trees_fade_as_one_and_rocks_stay_intact() {
+    fn scenery_keeps_baked_order_and_collisions() {
         let count = records::<7>(FRAMES).count();
         let mut last = f32::INFINITY;
         for plant in records::<9>(PROPS).map(Plant::new) {
             assert!(plant.foot.y <= last);
             last = plant.foot.y;
             assert!(plant.frame + 1 < count);
-            // Straight behind it, somewhere she is fully covered.
-            let deepest = (1..=1200)
-                .map(|i| plant.opacity(plant.foot + Vec2::Y * (plant.height * i as f32 / 1200.)))
-                .fold(1f32, f32::min);
-            // A crown narrower than the fade band only ever covers her in part.
-            if !plant.tree() {
-                assert_eq!(deepest, 1.);
-            } else if plant.radius + TREE_PAD >= TREE_BAND + 0.05 {
-                assert!((deepest - TREE_FLOOR).abs() < 0.002, "{deepest}");
-            } else {
-                assert!(deepest < 1. && deepest >= TREE_FLOOR);
-            }
-            assert_eq!(plant.opacity(plant.foot - Vec2::Y * 2.), 1.);
-            assert_eq!(plant.opacity(plant.foot + vec2(12., 2.)), 1.);
         }
         for [x, y, r] in records::<3>(SOLIDS) {
             let base = vec2(x, y);
@@ -516,85 +591,64 @@ mod tests {
     }
 
     #[test]
-    fn trees_stay_solid_unless_they_really_cover_her() {
-        let mut trees = 0;
-        for plant in records::<9>(PROPS).map(Plant::new).filter(Plant::tree) {
-            trees += 1;
-            // Walking past on either side, 1 m clear of where the crown is
-            // on screen, and in front of it: the tree stays solid.
-            let clear = plant.radius + TREE_PAD + 1.;
-            for side in [-1., 1.] {
-                for ahead in [0.05, 0.3, 0.6] {
-                    let p = plant.foot + vec2(side * clear, ahead);
-                    assert_eq!(plant.opacity(p), 1., "beside {:?} at {p:?}", plant.foot);
-                }
+    fn landmark_trunks_block_feet_but_let_the_mage_walk_behind_them() {
+        assert_eq!(moon::trunks().count(), 7);
+        for [x, y, radius] in moon::trunks() {
+            let center = vec2(x, y);
+            for dir in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
+                let p = center + dir * 0.12;
+                assert!(resolve(p).distance(center) >= radius + 0.24);
+                assert!(clear_rocks(p).distance(center) >= radius + 0.24);
             }
-            assert_eq!(plant.opacity(plant.foot - Vec2::Y * 0.3), 1.);
-            // An enemy hidden by it thins it; one far to the side does not.
-            let hidden = (1..=60)
-                .map(|i| plant.foot + Vec2::Y * (plant.height * i as f32 / 60.))
-                .min_by(|a, b| plant.opacity(*a).total_cmp(&plant.opacity(*b)))
-                .unwrap();
-            assert!(plant.target(plant.foot - Vec2::Y, &[hidden]) < 1.);
-            assert_eq!(plant.target(plant.foot - Vec2::Y, &[hidden]), plant.opacity(hidden));
-            assert_eq!(plant.target(plant.foot - Vec2::Y, &[plant.foot + vec2(12., 2.)]), 1.);
         }
-        assert!(trees > 10);
+        let behind = vec2(-7., 14.2);
+        assert_eq!(resolve(clear_rocks(behind)), behind);
     }
 
     #[test]
-    #[ignore = "report: how a tree looks with her 1 m beside its trunk"]
-    fn report_beside_the_trunk() {
-        let (mut solid, mut thin, mut lowest) = (0, 0, 1f32);
-        for plant in records::<9>(PROPS).map(Plant::new).filter(Plant::tree) {
-            let clear = plant.radius * 0.17 + 1.;
-            let o = [-1f32, 1.]
-                .iter()
-                .flat_map(|&side| [0.05f32, 0.3, 0.6].map(|a| plant.opacity(plant.foot + vec2(side * clear, a))))
-                .fold(1f32, f32::min);
-            if o >= 1. { solid += 1 } else { thin += 1 }
-            lowest = lowest.min(o);
-        }
-        println!("1 m beside the trunk: {solid} trees solid, {thin} thin, lowest {lowest:.2}");
-    }
-
-    #[test]
-    fn trees_ease_in_and_out_at_any_frame_rate() {
-        for hz in [30, 60, 120] {
-            let dt = 1. / hz as f32;
-            let mut fade = Fade::default();
-            let mut t = 0.;
-            let mut last = fade.step(1., t);
-            assert_eq!(last, 1.);
-            let limit = (1. - TREE_FLOOR) * dt / TREE_EASE + 1e-5;
-            for f in 1..=(hz as usize) {
-                t = f as f32 * dt;
-                let target = if t <= 0.5 { TREE_FLOOR } else { 1. };
-                let now = fade.step(target, t);
-                assert!((now - last).abs() <= limit, "{hz} Hz step {f}: {last} to {now}");
-                if (t - 0.5).abs() < dt * 0.5 {
-                    assert!((now - TREE_FLOOR).abs() < 1e-4, "{hz} Hz: floor after 0.5 s covered");
-                }
-                last = now;
+    fn mage_clears_the_visible_back_and_sides_of_boulders() {
+        let mut checked = 0;
+        for p in records::<9>(PROPS).filter(|r| r[1] <= 6.).map(Plant::new) {
+            if !records::<3>(SOLIDS).any(|[x, y, _]| p.foot == vec2(x, y)) {
+                continue;
             }
-            assert!((last - 1.).abs() < 1e-4, "{hz} Hz: solid after 0.5 s clear");
-            // A new run starts solid.
-            assert_eq!(fade.step(TREE_FLOOR, 0.), 1.);
+            let size = p.rock_size();
+            let obstacle = Obstacle::rock(p.foot, size);
+            let top = p.foot.y + 0.63 * size.y / FORESHORTEN;
+            let behind = resolve(clear_rocks(vec2(p.foot.x, top)));
+            assert!(((behind - obstacle.center) / obstacle.radii).length() >= 0.999,
+                    "overlap near {:?}", p.foot);
+            assert!(behind.y > top + 0.18 || (behind.x - p.foot.x).abs() > size.x * 0.32);
+            checked += 1;
         }
+        assert!(checked > 40);
+        let ford = vec2(-4.9, 1.2);
+        assert!(clear_rocks(ford).distance(ford) > 0.6);
     }
 
     #[test]
     fn brush_restores_after_contact() {
+        let root = vec2(4.2, 2.1);
+        let boot = Subject::actor(root - Vec2::X * 0.17, 1.88);
+        let item = Subject::item(root);
+        let other = Subject::actor(root + vec2(0.3, 0.5), 1.62);
+        let rest = contact(root, 1., &[item, other]);
+        let touch = contact(root, 1., &[item, boot, other]);
+        assert_eq!(rest.strength, 0.);
+        assert_eq!(touch.push, contact(root, 1., &[boot]).push);
         for hz in [30, 60, 120] {
             let mut s = Spring::default();
             for f in 0..hz {
-                s.step(Vec2::X * 0.1, 0.6, f as f32 / hz as f32);
+                assert_eq!(s.step(rest.push, f as f32 / hz as f32), 0.);
             }
-            assert!(s.lean.x > 0.7);
             for f in hz..2 * hz {
-                s.step(Vec2::X * 3., 0.6, f as f32 / hz as f32);
+                s.step(touch.push, f as f32 / hz as f32);
             }
-            assert!(s.lean.length() < 0.005);
+            assert!(s.lean > 0.7);
+            for f in 2 * hz..3 * hz {
+                s.step(rest.push, f as f32 / hz as f32);
+            }
+            assert_eq!(s.lean, 0.);
         }
     }
 
@@ -612,6 +666,7 @@ mod tests {
                 }
                 let p = vec2(x as f32, y as f32) / 6.;
                 assert_eq!(resolve(p), p, "collision {p:?}");
+                assert_eq!(clear_rocks(p), p, "rock across trail {p:?}");
             }
         }
     }

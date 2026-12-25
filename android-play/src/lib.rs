@@ -2,6 +2,9 @@ use macroquad::prelude::*;
 mod actors;
 mod battle;
 mod chart;
+mod clarity;
+mod ice;
+mod rush;
 #[cfg(feature = "film")]
 pub mod film;
 mod land;
@@ -12,6 +15,7 @@ mod pad;
 mod sound;
 mod sparks;
 mod ui;
+mod unpack;
 use battle::{gesture, Game};
 use pad::{Layout, Pad};
 use ui::{Ui, BRASS};
@@ -86,39 +90,48 @@ fn shadow(p: Vec2, h: f32, alpha: f32) {
 }
 struct Field {
     actors: actors::Actors,
+    ice: ice::Ice,
+    rush: rush::Rush,
     land: land::Land,
     sparks: sparks::Sparks,
     ui: Ui,
 }
 impl Field {
     fn render(&self, g: &Game, center: Vec2, ppm: f32, pad: &Pad) {
+        // A guardian's foot shakes the picture; the controls stay still.
+        let center = center + g.jolt() * ppm;
         let at = |p| center + project(p - g.pos) * ppm;
-        let height = |k: usize| ppm * [gesture::HEIGHT, 1.62, 1.54, 2.65, 3.65][k];
+        let height = |k: usize| ppm * battle::TALL[k];
         let screen = view();
-        // Living enemies and drops near her, so no tree hides what threatens her.
-        let near: Vec<Vec2> = g
-            .enemies
-            .iter()
-            .filter(|e| e.hp > 0.)
-            .map(|e| e.pos)
-            .chain(g.loot.iter().map(|l| l.pos))
-            .filter(|p| p.distance(g.pos) <= land::TREE_WATCH)
-            .collect();
-        self.land.ground(g.pos, center, ppm, g.t, screen, &near);
         let visible = |p: Vec2| {
             p.x > -ppm * 3.
                 && p.y > -ppm * 2.
                 && p.x < screen.x + ppm * 3.
                 && p.y < screen.y + ppm * 4.
         };
+        // Use the same foot anchors as the actor pass, including in portrait
+        // and off-centre cameras. Loot has visibility but no physical contact.
+        let subjects: Vec<_> = std::iter::once(land::Subject::actor(g.pos, gesture::HEIGHT))
+            .chain(g.enemies.iter()
+                .filter(|e| e.hp > 0. && visible(at(e.pos)))
+                .map(|e| land::Subject::actor(e.pos, e.height())))
+            .chain(g.loot.iter()
+                .filter(|l| l.pos.distance_squared(g.pos) <= land::TREE_WATCH.powi(2))
+                .map(|l| land::Subject::item(l.pos)))
+            .collect();
+        self.land.ground(g.pos, center, ppm, g.t, screen, &subjects);
+        self.sparks.ground(g, center, ppm, screen);
         let mut group = Vec::with_capacity(20);
-        group.push((0, center, g.dir, g.act, g.phase, WHITE));
+        group.push((0, center, g.dir, g.act, g.phase, WHITE, None));
         for e in &g.enemies {
             let p = at(e.pos);
             if !visible(p) {
                 continue;
             }
-            let mut tint = if e.frozen > 0. {
+            let held = sparks::Held::of(g, e);
+            let mut tint = if held.is_some() {
+                WHITE
+            } else if e.frozen > 0. {
                 Color::new(0.45, 0.83, 1., 1.)
             } else if e.shocked > 0. {
                 Color::new(0.67, 0.75, 1., 1.)
@@ -128,25 +141,55 @@ impl Field {
             if e.hp <= 0. {
                 tint.a = ((1. - e.phase) * 3.).clamp(0., 1.)
             }
-            group.push((e.kind, p, e.dir, e.act, e.phase, tint));
+            group.push((e.body, p, e.dir, e.act, e.phase, tint, held));
         }
+        // Broken bodies: what lies on the ground goes under everybody.
+        let broken = || g.fx.iter().filter(|f| f.kind == battle::shatter::BREAK && visible(at(f.to)));
+        for f in broken() {
+            self.ice.draw(f, at(f.to), ppm, true);
+        }
+        let mut spikes = self.rush.standing(g);
+        let mut flying: Vec<_> = broken().collect();
+        flying.sort_by(|a, b| at(b.to).y.total_cmp(&at(a.to).y));
         group.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
-        for &(k, p, _, _, _, c) in &group {
+        for &(k, p, _, _, _, c, _) in &group {
             shadow(p, height(k), c.a);
         }
-        for (k, p, d, act, phase, tint) in group {
+        for (k, p, d, act, phase, tint, held) in group {
+            while let Some((_, s)) = spikes.pop_if(|s| at(vec2(0., s.0)).y <= p.y) {
+                self.rush.draw(&s, at(s.at), ppm);
+            }
+            while let Some(f) = flying.pop_if(|f| at(f.to).y <= p.y) {
+                self.ice.draw(f, at(f.to), ppm, false);
+            }
             let moving = if k == 0 { gesture::frame(g) } else { None };
-            self.actors
-                .draw(k, p, d, height(k), act, phase, tint, moving);
+            let body = |tint, p| self.actors.draw(k, p, d, height(k), act, phase, tint, moving);
+            if let Some(how) = held {
+                // Each jolt of a shock also shakes the body a little.
+                let sparks::Held::Shock(grip, t) = how;
+                let shake = vec2((t * 97.).sin(), 0.) * (grip * 0.035 * ppm);
+                self.sparks.held(how, tint.a, |c| body(c, p + shake));
+            } else {
+                body(tint, p);
+            }
         }
-        self.land.foreground(g.pos, center, ppm, g.t, screen, &near);
+        while let Some((_, s)) = spikes.pop() {
+            self.rush.draw(&s, at(s.at), ppm);
+        }
+        while let Some(f) = flying.pop() {
+            self.ice.draw(f, at(f.to), ppm, false);
+        }
+        self.land.foreground(g.pos, center, ppm, g.t, screen, &subjects);
         self.sparks.draw(g, center, ppm, screen);
         for e in &g.enemies {
             let p = at(e.pos);
             if !visible(p) || e.hp <= 0. {
                 continue;
             }
-            let top = p - Vec2::Y * (height(e.kind) * 0.89);
+            let mut top = p - Vec2::Y * (height(e.body) * 0.89);
+            if e.kind >= 3 {
+                top.y = ui::guardian_bar(p.y, height(e.body), ppm);
+            }
             // Every bar, guardians included, waits for the first wound (ui/bars.rs).
             if ui::bar_shown(e.hp, e.max) {
                 bar(
@@ -204,6 +247,18 @@ fn loading(font: Option<&Font>, progress: f32) {
     );
 }
 
+/// Every picture of the parts below, in the order in which they load.
+pub(crate) fn pictures() -> unpack::Queue {
+    let parts = [
+        Ui::pictures(),
+        actors::Actors::pictures(),
+        ice::Ice::pictures(),
+        rush::Rush::pictures(),
+        sparks::Sparks::pictures(),
+    ];
+    unpack::Queue::start(parts.into_iter().flatten().collect())
+}
+
 fn config() -> Conf {
     Conf {
         window_title: "Alpine Vale".to_owned(),
@@ -232,21 +287,25 @@ pub async fn main() {
     let title = ui::font("/system/fonts/NotoSerif-Regular.ttf");
     loading(title.as_ref(), 0.08);
     next_frame().await;
-    let ui = Ui::load();
+    let mut queue = pictures();
+    let ui = Ui::load(&mut queue);
     loading(title.as_ref(), 0.26);
     next_frame().await;
     let land = land::Land::load();
     loading(title.as_ref(), 0.46);
     next_frame().await;
-    let actors = actors::Actors::load();
+    let actors = actors::Actors::load(&mut queue);
     loading(title.as_ref(), 0.96);
     next_frame().await;
     let field = Field {
         actors,
+        ice: ice::Ice::load(&mut queue),
+        rush: rush::Rush::load(&mut queue),
         land,
         ui,
-        sparks: sparks::Sparks::load(),
+        sparks: sparks::Sparks::load(&mut queue),
     };
+    drop(queue);
     // A cold start should not repeat the first map of every session.
     let mut seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -291,6 +350,7 @@ pub async fn main() {
             ended = 0.;
             clock = 0.;
         }
+        g.hidden_ground = ui::hidden_ground(&layout, pad.zoom, pad.wheel);
         if !pad.paused && !pad.map {
             clock += dt.min(0.127);
             while clock >= 1. / 60. {

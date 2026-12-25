@@ -1,16 +1,29 @@
 //! Lightweight spell particles. Positions below are projected metres relative
 //! to the mage's boots. The simulation owns every path endpoint and contact.
 use crate::battle::{bosses::Attack, Fx, Game};
+use crate::unpack::{Job, Queue};
 use macroquad::prelude::*;
 use std::cell::RefCell;
 use std::f32::consts::TAU;
 
+#[path = "sparks/crowd.rs"]
+mod crowd;
+#[path = "sparks/danger.rs"]
+mod danger;
 #[path = "sparks/embers.rs"]
 mod embers;
+#[path = "sparks/foe_magic.rs"]
+mod foe_magic;
+#[path = "sparks/lit.rs"]
+mod lit;
 #[path = "sparks/quake.rs"]
 mod quake;
 #[path = "sparks/seen.rs"]
 mod seen;
+#[path = "sparks/shatter.rs"]
+mod shatter;
+#[path = "sparks/stormcrawl.rs"]
+mod stormcrawl;
 use seen::Seen;
 
 const SKY: Color = Color::new(0.19, 0.55, 1., 1.);
@@ -181,7 +194,7 @@ const WARD: usize = GROUP * 4;
 const SPELLS: usize = GROUP * 4;
 const GROUPS: usize = (WARNINGS + WARD + SPELLS) / GROUP;
 // The effects that belong to the mage's own spells and their hits.
-const SPELL: [usize; 12] = [1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15];
+const SPELL: [usize; 13] = [1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 19];
 
 struct Batch {
     groups: [Mesh; GROUPS],
@@ -192,10 +205,12 @@ struct Batch {
     thin: f32,
     // Serial of the spell effect being written.
     tag: u32,
+    part: crowd::Part,
     centre: Vec2,
     ppm: f32,
     bounds: Vec2,
     seen: Option<Vec<Seen>>,
+    lit: lit::Lit,
 }
 
 impl Batch {
@@ -214,10 +229,12 @@ impl Batch {
             limit: GROUP * GROUPS,
             thin: 1.,
             tag: 0,
+            part: crowd::Part::ALL,
             centre: Vec2::ZERO,
             ppm: 1.,
             bounds: Vec2::ZERO,
             seen: None,
+            lit: lit::Lit::default(),
         }
     }
 
@@ -230,6 +247,7 @@ impl Batch {
         mut tint: Color,
         alpha: f32,
     ) {
+        let alpha = self.part.light(at, alpha);
         if self.used >= self.limit || alpha < 0.012 {
             return;
         }
@@ -295,7 +313,7 @@ impl Batch {
         }
     }
 
-    fn warning(&mut self, p: Vec2, r: f32, u: f32, time: f32) {
+    fn warning(&mut self, p: Vec2, r: f32, u: f32, time: f32, taken: impl Fn(Vec2) -> bool) {
         // A warning is a field of small motes only: no filled ground decal,
         // traced perimeter, or ring.  The contact radius remains r, while
         // the centre and the last moments before impact carry the light.
@@ -306,12 +324,16 @@ impl Batch {
             // contact area instead of accumulating points into a rim.
             let distance = r * ((i as f32 + noise(key)) / count as f32).sqrt() * 0.992;
             let angle = i as f32 * 2.399_963_1 + time * (0.22 + noise(key + 1) * 0.16);
-            let point = p + crate::project(polar(angle)) * distance;
+            let spot = polar(angle) * distance;
+            if taken(spot) {
+                continue;
+            }
+            let point = p + crate::project(spot);
             let centre = (1. - distance / r.max(0.001)).powi(2);
             let flicker = 0.78 + 0.22 * (time * 8. + noise(key + 2) * TAU).sin();
-            let heat = (0.16 + 0.84 * centre) * (0.34 + 0.66 * u) * flicker;
+            let heat = crowd::heat(centre, u) * flicker;
             let colour = Color::new(1., 0.16 + 0.64 * centre, 0.035, 1.);
-            self.glow(point, 0.026 + 0.016 * noise(key + 3), colour, heat);
+            self.glow(point, 0.0325 + 0.02 * noise(key + 3), colour, heat);
         }
     }
 
@@ -452,7 +474,9 @@ impl Batch {
     // `power` fades a spent bolt out on the body it struck.
     fn volley(&mut self, a: Vec2, b: Vec2, u: f32, shard: bool, seed: u32, power: f32) {
         let axis = b - a;
-        let rise = if shard {
+        // A shallower parabola for the shot and its split bolts. Both
+        // endpoints and the projectile's arrival tick stay fixed.
+        let rise = 0.75 * if shard {
             (0.6 + axis.length() * 0.14).min(1.75)
         } else {
             0.14
@@ -481,7 +505,6 @@ impl Batch {
         let u = f.age / f.life;
         let (c, n) = match f.kind {
             0 => (SUN, 48),
-            6 => (SKY, 44),
             8 => (FIRE, 46),
             9 => (SUN, 25),
             10 => (ICE, 17),
@@ -498,28 +521,13 @@ impl Batch {
             let key = seed + i * 29;
             let v = polar(noise(key) * TAU) * (0.35 + noise(key + 1) * 0.8);
             let travel = crate::project(v) * radius * (2. * u - u * u);
-            let launch = 0.08 + noise(key + 3) * if f.kind == 6 { 1.55 } else { 0.78 };
+            let launch = 0.08 + noise(key + 3) * 0.78;
             let height = (4. * u * (1. - u) * launch + 0.5 * (1. - u)).max(0.);
             let at = p + travel + UP * height;
             let alpha = (1. - u * u).min(1.);
-            let spin = polar(noise(key + 7) * TAU + u * (4. + noise(key + 5) * 9.));
-            if f.kind == 6 {
-                let length = 0.065 + noise(key + 4) * 0.15;
-                self.glow(at, 0.17, SKY, alpha * 0.7);
-                self.piece(
-                    2,
-                    at,
-                    spin * length,
-                    length * 0.31,
-                    if i % 3 == 0 { SKY } else { ICE },
-                    alpha,
-                );
-                self.piece(2, at, spin * length * 0.85, length * 0.1, WHITE, alpha);
-            } else {
                 let dir = (travel + UP * (1. - 2. * u)).normalize_or_zero();
                 self.piece(0, at, dir * (0.06 + noise(key + 4) * 0.17), 0.058, c, alpha);
                 self.glow(at, 0.054, WHITE, alpha * 0.95);
-            }
         }
     }
 
@@ -591,20 +599,9 @@ impl Batch {
                     self.glow(p, 0.032, PEARL, 1. - u);
                 }
             }
-            1 => {
-                // The leader's tip follows the collision sweep, even when
-                // the tail branches and varies from frame to frame.
-                let head = a.lerp(b, u);
-                let tail = a.lerp(b, (u - 0.32).max(0.));
-                self.arc(tail, head, ICE, 0.9, 0.034, flicker);
-                self.glow(head, 0.28, ICE, 0.72);
-                self.glow(head, 0.09, WHITE, 1.);
-                for i in 0..6 {
-                    let t = noise(seed + i);
-                    let p = tail.lerp(head, t) + polar(noise(seed + 11 * i) * TAU) * 0.11;
-                    self.glow(p, 0.065, ICE, t);
-                }
-            }
+            // Drawn by its own layers, from the approved spell.
+            1 => {}
+            11 if g.storm.owns(f.id) => {}
             2 | 14 => self.fireball(g, f),
             // A hit rides on the body it struck, so its pattern is keyed by
             // the effect itself and not by where that body stands.
@@ -652,15 +649,8 @@ impl Batch {
                 self.arc(start, p, ICE, 0.94 * spent, 0.065, flicker);
                 self.glow(p, 0.19, WHITE, 0.88 * spent);
             }
-            7 => {
-                // A stomp is warned in the air all round the guardian.
-                if Attack::of(f) == Attack::Stomp {
-                    self.gather(a, f, g.t);
-                } else {
-                    self.warning(b, f.radius, u, g.t);
-                }
-                self.stone(a, b, f, own);
-            }
+            // The marks themselves lie on the ground: danger.rs and crowd.rs.
+            7 => self.stone(a, b, f, own),
             // With the phone's two blows a landing bursts as it did in 0.7.
             8 if !g.four_blows() => self.burst(b, f, seed),
             // Otherwise a blow that misses the ward lights nothing: what
@@ -669,6 +659,20 @@ impl Batch {
             16 => self.eruption(a, b, f, own),
             17 => self.ward_burst(b, f, own),
             _ => self.burst(b, f, seed),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.used = 0;
+        for mesh in &mut self.groups {
+            mesh.vertices.clear();
+            mesh.indices.clear();
+        }
+    }
+
+    fn show(&self) {
+        for mesh in self.groups.iter().take_while(|m| !m.indices.is_empty()) {
+            draw_mesh(mesh);
         }
     }
 
@@ -682,18 +686,9 @@ impl Batch {
         if let Some(seen) = &mut self.seen {
             seen.clear();
         }
-        for mesh in &mut self.groups {
-            mesh.vertices.clear();
-            mesh.indices.clear();
-        }
-        // Warnings come first and are never dropped. A crowd that asks for
-        // more than the layer holds keeps every patch, each a little thinner.
-        let asked: u32 =
-            g.fx.iter()
-                .filter(|f| f.kind == 7)
-                .map(|f| motes(f.radius))
-                .sum();
-        self.thin = (WARNINGS as f32 / asked.max(1) as f32).min(1.);
+        self.clear();
+        self.lit.air.clear();
+        self.thin = 1.;
         self.limit = WARNINGS;
         for f in g.fx.iter().filter(|f| f.kind == 7) {
             self.spell(f, g);
@@ -701,7 +696,7 @@ impl Batch {
         // What a blow throws up shares their layer: a warning has ended by
         // the time its ground erupts.
         for f in g.fx.iter().filter(|f| f.kind == 16) {
-            self.spell(f, g);
+            self.landing(f, g);
         }
         let warnings = self.used;
         self.limit = self.used + WARD;
@@ -714,7 +709,7 @@ impl Batch {
         }
         let ward = self.used;
         self.limit = self.used + SPELLS;
-        if let Some(phase) = g.cast_phase.filter(|&p| p <= 0.55) {
+        if let Some(phase) = g.cast_phase.filter(|&p| p <= 0.55 && g.casting_slot() != Some(1) && g.t - g.released_at[1] > 0.2) {
             let hand = crate::battle::gesture::hand(g);
             let light = phase * 1.8;
             let fire = g.casting_slot() == Some(2)
@@ -734,36 +729,74 @@ impl Batch {
         // fills the layer, a hit keeps its mark and only trailing sparks go.
         for landing in [true, false] {
             for f in g.fx.iter().filter(|f| {
-                let now = matches!(f.kind, 6 | 10 | 11 | 15) || f.landed().is_some();
-                !matches!(f.kind, 7 | 16 | 17) && now == landing
+                let now = matches!(f.kind, 10 | 11 | 15) || f.landed().is_some();
+                !matches!(f.kind, 6 | 7 | 16 | 17 | 19..=22) && now == landing
             }) {
                 self.tag = if SPELL.contains(&f.kind) { f.id } else { 0 };
-                self.spell(f, g);
+                self.landing(f, g);
             }
         }
-        self.tag = 0;
+        self.ice(g);
+        self.storm_air(g);
         [warnings, ward, self.used]
     }
 }
 
-pub struct Sparks(RefCell<Batch>);
+pub use lit::Held;
+
+pub struct Sparks {
+    batch: RefCell<Batch>,
+    foes: foe_magic::FoeMagic,
+    floor: RefCell<danger::Floor>,
+    paint: lit::Paint,
+}
 
 impl Sparks {
-    pub fn load() -> Self {
+    pub fn pictures() -> Vec<Job> {
+        let mut jobs = foe_magic::FoeMagic::pictures();
+        jobs.insert(0, lit::Lit::picture());
+        jobs
+    }
+
+    pub fn load(queue: &mut Queue) -> Self {
         let tex = Texture2D::from_rgba8(96, 32, &atlas());
         tex.set_filter(FilterMode::Linear);
-        Self(RefCell::new(Batch::new(Some(tex))))
+        let mut batch = Batch::new(Some(tex));
+        batch.lit = lit::Lit::load(queue);
+        Self {
+            batch: RefCell::new(batch),
+            floor: RefCell::new(danger::Floor::load()),
+            paint: lit::Paint::load(),
+            foes: foe_magic::FoeMagic::load(queue),
+        }
     }
 
     pub fn draw(&self, g: &Game, centre: Vec2, ppm: f32, bounds: Vec2) {
-        let mut batch = self.0.borrow_mut();
+        let mut batch = self.batch.borrow_mut();
         batch.compose(g, centre, ppm, bounds);
-        for mesh in &batch.groups {
-            if mesh.indices.is_empty() {
-                break;
-            }
-            draw_mesh(mesh);
-        }
+        // Under her own spells, over everybody.
+        self.foes.draw(g, centre, ppm);
+        batch.show();
+        self.paint.draw(&batch.lit.air);
+    }
+
+    /// What lies on the ground, drawn after the land and before any shadow or
+    /// body: spell marks first, then the ground a guardian is about to strike.
+    pub fn ground(&self, g: &Game, centre: Vec2, ppm: f32, bounds: Vec2) {
+        let mut batch = self.batch.borrow_mut();
+        (batch.centre, batch.ppm, batch.bounds) = (centre, ppm, bounds);
+        batch.lit.floor.clear();
+        batch.storm_floor(g);
+        batch.dust_behind(g);
+        self.paint.draw(&batch.lit.floor);
+        batch.under(g);
+        batch.show();
+        self.floor.borrow_mut().draw(g, centre, ppm, bounds);
+    }
+
+    /// Draw a body in the grip of a shock.
+    pub fn held(&self, how: Held, alpha: f32, draw: impl FnOnce(Color)) {
+        self.paint.body(how, alpha, draw)
     }
 }
 
@@ -894,7 +927,7 @@ mod tests {
     #[test]
     fn finite_phone_geometry_and_bounded_batches_in_crowds() {
         let mut batch = Batch::new(None);
-        let mut observed = [false; 18];
+        let mut observed = [false; 23];
         let bounds = vec2(1440., 680.);
         let centre = bounds * 0.5;
         assert_eq!(atlas().len(), 96 * 32 * 4);
@@ -903,6 +936,8 @@ mod tests {
             // Both ways a blow can land: as points, or the phone's burst.
             g.film_four_blows(slot % 2 == 0);
             g.pos = vec2(0., 17.);
+            // One plain grunt beside her, for the blow struck by hand.
+            g.grunt_for_test(vec2(1.6, 18.));
             for frame in 0..if slot == 2 { 240 } else { 110 } {
                 g.step(
                     1. / 60.,
@@ -932,22 +967,23 @@ mod tests {
                     let mut crowd = Game::new(7);
                     crowd.pos = g.pos;
                     let mut burst = warning;
-                    burst.kind = 6;
+                    burst.kind = 15;
                     burst.age = 0.25 * burst.life;
-                    crowd.fx = vec![burst; 80];
+                    crowd.fx = vec![burst; 160];
                     crowd.fx.push(warning);
                     let ends = batch.compose(&crowd, centre, 43., bounds);
-                    // The warning keeps its own layer, whole. The crowd of
-                    // bursts stops at the spell layer's budget.
-                    assert_eq!(ends[0], motes(warning.radius) as usize);
-                    assert_eq!(batch.used, ends[0] + SPELLS);
+                    // The crowd of bursts stops at the spell layer's budget,
+                    // and the warning has a pass of its own under the bodies.
+                    assert_eq!(batch.used, ends[1] + SPELLS);
                     assert!(batch.used <= GROUP * GROUPS);
+                    batch.under(&crowd);
+                    assert_eq!(batch.used, motes(warning.radius) as usize);
                     let first = batch.groups[0].vertices[0].color;
                     assert!(first[0] > first[2], "warning geometry was dropped");
                 }
             }
         }
-        for kind in [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16] {
+        for kind in [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 19] {
             assert!(observed[kind], "missing spell or hit {kind}");
         }
     }
@@ -958,7 +994,7 @@ mod tests {
         batch.centre = vec2(720., 340.);
         batch.ppm = 60.;
         batch.bounds = vec2(1440., 680.);
-        batch.warning(Vec2::ZERO, 2., 0.5, 1.);
+        batch.warning(Vec2::ZERO, 2., 0.5, 1., |_| false);
 
         // One tiny glow per mote: a ground fill or an added perimeter would
         // add geometry beyond this fixed, area-based count.

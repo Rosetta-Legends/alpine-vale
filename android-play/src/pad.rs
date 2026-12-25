@@ -61,6 +61,12 @@ impl Layout {
         (51., 162.),
         (52., 64.),
     ];
+    /// How far down the screen her feet are, wide and upright: low, between the
+    /// stick and the wheel, so most of the picture is the ground ahead of her.
+    const FEET: (f32, f32) = (0.7, 0.6);
+    /// Upright, the boss arrow still passes between her feet and the thumbs, so a
+    /// short screen lowers her less, down to where she stood before (0.47).
+    const THUMBS: f32 = 370.;
     // The victory painting is 1858 by 846.
     const PAINTING: f32 = 1858. / 846.;
     /// The bars of the settings sheet: music, effects, then the zoom.
@@ -93,13 +99,14 @@ impl Layout {
             // so a close camera moves her feet down the screen instead.
             let metres = self.width / 13.5 * zoom;
             let head = 233. + crate::battle::gesture::HEIGHT * metres;
+            let low = (self.height * Self::FEET.1).min(self.height - Self::THUMBS).max(self.height * 0.47);
             return (
-                vec2(self.width * 0.5, head.max(self.height * 0.47)),
+                vec2(self.width * 0.5, head.max(low)),
                 metres,
             );
         }
         (
-            vec2(self.width * 0.5, self.height * 0.575),
+            vec2(self.width * 0.5, self.height * Self::FEET.0),
             self.height / 13.5 * zoom,
         )
     }
