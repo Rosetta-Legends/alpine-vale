@@ -1,0 +1,33 @@
+[package]
+name = "alpine_play"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib","rlib"]
+
+# `film` builds the desktop-only advert camera (src/film.rs). It is off by default,
+# so the shipped APK never contains it.
+[features]
+film = []
+
+[[bin]]
+name = "AlpineFilm"
+path = "src/bin/film.rs"
+required-features = ["film"]
+
+[dependencies]
+macroquad = { version = "=0.4.16", default-features = false }
+image = { version = "=0.24.9", default-features = false, features = ["jpeg","png"] }
+nanomp3 = { version = "=0.2.0", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = { version = "=0.9.0", default-features = false, features = ["audio"] }
+
+[profile.release]
+opt-level = 3
+strip = "symbols"
+panic = "abort"
+

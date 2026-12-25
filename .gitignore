@@ -1,0 +1,7 @@
+target/
+**/target/
+package/
+jnilibs/
+*.jks
+*.p12
+*.keystore
